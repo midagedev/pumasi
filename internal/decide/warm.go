@@ -73,7 +73,7 @@ func idleRunner(r Runner) bool {
 }
 
 // warmKept is the runners that have no idle timeout: of each warm class,
-// the Warm that listened last, on hosts that take the class.
+// the Warm that listened last, on hosts that keep the class (see keeps).
 func warmKept(s Snapshot, runners []Runner, classes map[string]Class, hosts map[string]Host) map[string]bool {
 	idle := map[string][]Runner{}
 	for _, r := range runners {
@@ -81,7 +81,7 @@ func warmKept(s Snapshot, runners []Runner, classes map[string]Class, hosts map[
 		if c.up() <= 0 || !idleRunner(r) {
 			continue
 		}
-		if ok, _ := takes(s, c, hosts[r.Host]); ok {
+		if ok, _ := keeps(s, c, hosts[r.Host]); ok {
 			idle[r.Class] = append(idle[r.Class], r)
 		}
 	}

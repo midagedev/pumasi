@@ -132,8 +132,9 @@ type host struct {
 	ensuredAt time.Time // last restart attempt
 	// Guarded by Controller.mu: runners in a row that failed to start here, and
 	// since when the host is closed for new runners because of it.
-	pressed     []string // pressures over their threshold at the last round (decide.Over); Evaluate's goroutine only
-	closed      string   // why the last round placed nothing here ("" = open); Evaluate's goroutine only
+	pressed     []string  // pressures over their threshold at the last round (decide.Over); Evaluate's goroutine only
+	pressedAt   time.Time // since when pressed has not been empty (zero = it is); Evaluate's goroutine only
+	closed      string    // why the last round placed nothing here ("" = open); Evaluate's goroutine only
 	provFails   int
 	quarantined time.Time
 	probedAt    time.Time
@@ -833,7 +834,8 @@ func (c *Controller) decideSnapshot(now time.Time, runners []decide.Runner) deci
 	s := decide.Snapshot{Now: now, Runners: runners, PSICPUThreshold: c.cfg.PSICPUThreshold, PSIMemThreshold: c.cfg.PSIMemThreshold,
 		PSIIOThreshold: c.cfg.PSIIOThreshold, MaxStarting: c.cfg.MaxStarting,
 		HeadStart: c.cfg.PriorityHeadStart, BlindHold: size.BlindHold, CPUOvercommit: c.cfg.CPUOvercommit,
-		ProvisionTimeout: c.cfg.ProvisionTimeout, IdleTimeout: c.cfg.IdleTimeout, HostLostAfter: c.cfg.HostLostAfter}
+		ProvisionTimeout: c.cfg.ProvisionTimeout, IdleTimeout: c.cfg.IdleTimeout, HostLostAfter: c.cfg.HostLostAfter,
+		PressureGrace: c.cfg.PressureGrace}
 	for _, h := range c.hosts {
 		if h.snap != nil {
 			h.os = cmp.Or(h.snap.OS, "linux")
@@ -854,6 +856,14 @@ func (c *Controller) decideSnapshot(now time.Time, runners []decide.Runner) deci
 				if decide.Over(a.PSI[res], thr, slices.Contains(dh.Pressed, res)) {
 					h.pressed = append(h.pressed, res)
 				}
+			}
+			switch {
+			case len(h.pressed) == 0:
+				h.pressedAt = time.Time{}
+			case h.pressedAt.IsZero():
+				h.pressedAt = now
+			default:
+				dh.PressedFor = now.Sub(h.pressedAt)
 			}
 			dh.BudgetCPUs = minPositive(dh.BudgetCPUs, a.BudgetCPUs)
 			dh.BudgetMem = int64(minPositive(float64(dh.BudgetMem), float64(a.BudgetMem)))

@@ -93,6 +93,9 @@ type Host struct {
 	// Pressed names what the host was over its threshold for at the last look
 	// ("cpu", "memory", "io"): it opens again only well under, see Over.
 	Pressed []string
+	// PressedFor: how long the host has been over a pressure threshold
+	// without a break (0 = not over, or only since this look).
+	PressedFor time.Duration
 	// Closed: why the host takes no new runners although it is up
 	// ("quarantined", "disk 4% free"). Empty = open.
 	Closed string
@@ -199,6 +202,10 @@ type Snapshot struct {
 	ProvisionTimeout time.Duration
 	IdleTimeout      time.Duration
 	HostLostAfter    time.Duration
+	// PressureGrace: a pressure over its threshold stops new runners on a
+	// host at once, but runners already up without a job leave only once it
+	// has lasted this long (see keeps). 0 = at once.
+	PressureGrace time.Duration
 }
 
 type Start struct {
@@ -315,7 +322,7 @@ func Decide(s Snapshot) Plan {
 	}
 	for _, r := range sp.all() {
 		h, c := hosts[r.Host], classes[r.Class]
-		if ok, why := takes(s, c, h); c.up() > 0 && sp.n[r.Class] > 0 && !ok && why != "" && h.Up {
+		if ok, why := keeps(s, c, h); c.up() > 0 && sp.n[r.Class] > 0 && !ok && why != "" && h.Up {
 			drop(r, "spare runner leaves: "+why+"; it would take the class's next job there unasked")
 		}
 	}
@@ -737,6 +744,19 @@ func takes(s Snapshot, c Class, h Host) (ok bool, reason string) {
 		return false, lacks + missing(c.Paths, h.Paths)
 	}
 	return true, ""
+}
+
+// keeps reports whether runners of a class already up on h, without a job,
+// stay there: as takes, except that a pressure over its threshold counts only
+// once it has lasted PressureGrace. A spike of a few seconds (a compile, a
+// burst of disk writes) closes the host to new runners, but does not throw
+// away the warm ones that the next jobs would have found up. Closed (the
+// person at the desktop, a full disk, quarantine) still counts at once.
+func keeps(s Snapshot, c Class, h Host) (ok bool, reason string) {
+	if h.Closed == "" && h.PressedFor < s.PressureGrace {
+		h.PSICPU, h.PSIMem, h.PSIIO, h.Pressed = 0, 0, 0, nil
+	}
+	return takes(s, c, h)
 }
 
 // room is how many more runners of a class fit on the hosts that take it.

@@ -1030,6 +1030,10 @@ const (
 	PSIMemThreshold = 10
 )
 
+// PressureGrace is the controller's: how long a host stays over a pressure
+// threshold before its runners without a job leave (decide.Snapshot).
+var PressureGrace = 30 * time.Second
+
 var epoch = time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)
 
 func at(s float64) time.Time { return epoch.Add(time.Duration(s * float64(time.Second))) }
@@ -1100,6 +1104,7 @@ func RunPumasi(sc Scenario, jobs []Job) Result {
 	told := map[int]bool{}
 	m := newMachines()
 	pressed, memPressed := map[string]bool{}, map[string]bool{}
+	pressedAt := map[string]float64{} // since when a host has been pressed, without a break
 	delayed := map[int]float64{}
 	ends := make([]float64, len(jobs))
 	var demand []int
@@ -1189,7 +1194,7 @@ func RunPumasi(sc Scenario, jobs []Job) Result {
 		}
 		cls := ahead(warmed(classes, sc, jobs, arr, measured, t), sc, needs, jobs, arr, ends, runners, measured, t)
 		s := decide.Snapshot{Now: at(t), Classes: cls, MaxStarting: 4, BlindHold: size.BlindHold, PSICPUThreshold: PSICPUThreshold, PSIMemThreshold: PSIMemThreshold, CPUOvercommit: sc.CPUOvercommit,
-			ProvisionTimeout: 3 * time.Minute, IdleTimeout: 5 * time.Minute, HostLostAfter: 2 * time.Minute}
+			ProvisionTimeout: 3 * time.Minute, IdleTimeout: 5 * time.Minute, HostLostAfter: 2 * time.Minute, PressureGrace: PressureGrace}
 		for _, h := range Hosts {
 			dh := h.decide()
 			if h.OS == "linux" {
@@ -1202,6 +1207,13 @@ func RunPumasi(sc Scenario, jobs []Job) Result {
 				memPressed[h.Name] = decide.Over(dh.PSIMem, PSIMemThreshold, memPressed[h.Name])
 				if memPressed[h.Name] {
 					dh.Pressed = append(dh.Pressed, "memory")
+				}
+				if since, ok := pressedAt[h.Name]; ok && len(dh.Pressed) > 0 {
+					dh.PressedFor = time.Duration((t - since) * float64(time.Second))
+				} else if len(dh.Pressed) > 0 {
+					pressedAt[h.Name] = t
+				} else {
+					delete(pressedAt, h.Name)
 				}
 			}
 			s.Hosts = append(s.Hosts, dh)

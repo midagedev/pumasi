@@ -197,7 +197,7 @@ func Forecast(s Snapshot, busy map[string]Busy, runs map[string]time.Duration, p
 		// A job that ended took its load with it: the pressure it made eases.
 		for i := range cur.Hosts {
 			if h := &cur.Hosts[i]; eased[h.Name] {
-				h.PSICPU, h.PSIMem, h.PSIIO, h.Pressed = 0, 0, 0, nil
+				h.PSICPU, h.PSIMem, h.PSIIO, h.Pressed, h.PressedFor = 0, 0, 0, nil, 0
 			}
 		}
 	}
