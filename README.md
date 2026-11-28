@@ -2,7 +2,7 @@
 
 [![The pumasi dashboard: a waiting job says it needs 15 GB of memory, linux-server has under 3 GB free, and it starts in under a minute on linux-server when the e2e (chromium) running there ends, and it does; ready runners step aside for a job that needs the room; runners start ahead for the jobs that come next](docs/img/demo.gif)](docs/img/demo.mp4)
 
-<sub>`pumasi open --demo`, no controller and no GitHub needed. ▶ [The 59-second tour (mp4)](docs/img/demo.mp4), in close-ups: why each job waits and when it starts, the forecast coming true, ready runners stepping aside, runners started ahead, job sizes nobody wrote, CI watch, a desktop someone sits at, deploys first.</sub>
+<sub>`pumasi open --demo`, no controller and no GitHub needed. ▶ [The 70-second tour (mp4)](docs/img/demo.mp4), in close-ups: why each job waits and when it starts, the forecast coming true, ready runners stepping aside, runners started ahead, job sizes nobody wrote, the same jobs on default runners, k3s with ARC and pumasi (one run of the simulation below), CI watch, a desktop someone sits at, deploys first.</sub>
 
 **Ephemeral GitHub Actions runners on the machines you already have, placed where the room is, by measured size, without Kubernetes.**
 
@@ -138,7 +138,7 @@ The two other ways teams run self-hosted runners, side by side with pumasi in a 
 | What you install | `actions/runner` as a service, once per runner, on each machine | k3s on each Linux host, then ARC's controller and one runner scale set per label (Helm) | one binary: `pumasi up` on one machine, `pumasi agent` on each host (from `pumasi invite`) |
 | Which OSes | Linux, macOS, Windows | Linux nodes. A Mac stays on default runners beside the cluster | Linux (container or native), macOS, Windows |
 | How sizes are set | how many runners each machine has, by hand | each scale set's pod `resources.requests`, by hand | learned from each job's last runs |
-| When jobs grow (jobs 30% bigger, pushes every 35–55 s, mean of 40 runs) | runners take them anyway: hand-tuned runners went over a host's memory for 81 s a run, in 36 of the 40 | memory limit = request: 41 of 124 jobs failed a run, killed at the limit. No limit: hosts over their memory for 166 s a run, in 38 of the 40 | placed bigger next time: nothing killed; in 1 of the 40 runs a host held more than the room it lends for 174 s (not past its physical memory); the longest wait was 3:34 |
+| When jobs grow (jobs 30% bigger, pushes every 35–55 s, mean of 40 runs) | runners take them anyway: hand-tuned runners went over the memory a host lends for 81 s a run, in 36 of the 40 | memory limit = request: 41 of 124 jobs failed a run, killed at the limit twice (a killed job runs once more). No limit: hosts over the memory they lend for 166 s a run, in 38 of the 40 | placed bigger next time: nothing killed; in 1 of the 40 runs a host's jobs used more than the memory it lends for 174 s (not past its physical memory); the longest wait averaged 3:34 a run |
 | A desktop someone uses | takes jobs anyway | the scheduler does not know; someone cordons the node | no new runner while there was input in the last 15 minutes |
 | Wait median / p90 / max, pushes every 35–55 s (mean of 10 runs) | one runner per machine 19:44 / 39:15 / 44:25; sized to the largest job 0:31 / 1:20 / 1:47; tuned per label with the jobs known in advance 0:01 / 0:02 / 1:42 | 0:09 / 0:10 / 0:16, requests set to the largest jobs exactly | 0:01 / 0:09 / 0:21 |
 
