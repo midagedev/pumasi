@@ -164,23 +164,3 @@ func TestAtLimit(t *testing.T) {
 		t.Errorf("a limit above it: %d over %d", n.MemBytes, n.Over)
 	}
 }
-
-// A learned estimate counts its cores without the margin, its use now when
-// that is more than the estimate itself; one learned from no run counts
-// nothing measured. The margin comes off once: the estimate a runner is
-// recorded with keeps it.
-func TestMeasuredCPUs(t *testing.T) {
-	e := Learn([]Sample{{CPUs: 4.4, MemBytes: 8 << 30}}, Estimate{})
-	if m := MeasuredCPUs(e, 0); m < 4.4 || m > 4.4+0.1/Margin {
-		t.Fatalf("measured %g of %+v", m, e)
-	}
-	if m := MeasuredCPUs(e, 6); m != 6 {
-		t.Fatalf("use above the estimate: %g", m)
-	}
-	if m := MeasuredCPUs(e, 5); m != e.CPUs/Margin {
-		t.Fatalf("use under the estimate: %g", m)
-	}
-	if m := MeasuredCPUs(Estimate{CPUs: 2}, 0); m != 0 {
-		t.Fatalf("first estimate: %g", m)
-	}
-}

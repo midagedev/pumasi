@@ -723,7 +723,7 @@ func (c *Controller) syncRunners(ctx context.Context, live []ledger.Runner) []de
 				c.markerCheck(h, lr, ar)
 			}
 			// What it holds of the host: its estimate, or its use now when that is more.
-			est := size.Estimate{CPUs: cmp.Or(lr.EstCPUs, ar.CPUs), MemBytes: cmp.Or(lr.EstMem, ar.MemBytes), Blind: lr.EstBlind, Runs: lr.EstRuns}
+			est := size.Estimate{CPUs: cmp.Or(lr.EstCPUs, ar.CPUs), MemBytes: cmp.Or(lr.EstMem, ar.MemBytes), Blind: lr.EstBlind}
 			dr := decide.Runner{Name: ar.Name, Class: ar.Class, Host: h.cfg.Name,
 				State: lr.State, JobKnown: lr.JobID != "", CreatedAt: lr.CreatedAt, ListeningAt: lr.ListeningAt, Container: ar.State, Working: working, Lost: ar.Lost, JobStartedAt: lr.StartedAt}
 			if ar.JobStartedAt != nil && ok {
@@ -732,9 +732,6 @@ func (c *Controller) syncRunners(ctx context.Context, live []ledger.Runner) []de
 			memNow := cmp.Or(ar.MemWork, ar.MemCurrent)
 			dr.Watched = est.Watched(dr.JobStartedAt, now)
 			dr.CPUs, dr.MemBytes = size.Charge(est, ar.CPUNow, memNow, dr.Watched)
-			if lr.EstCPUs > 0 {
-				dr.MeasuredCPUs = size.MeasuredCPUs(est, ar.CPUNow)
-			}
 			// A job that has run long enough tells what its workflow's unmeasured jobs may need.
 			if working && lr.Job != "" && !dr.JobStartedAt.IsZero() && now.Sub(dr.JobStartedAt) >= size.Settle {
 				k := ledger.KeyOf(lr.Repo, lr.Workflow, "")
@@ -767,8 +764,7 @@ func (c *Controller) syncRunners(ctx context.Context, live []ledger.Runner) []de
 			continue
 		}
 		dr := decide.Runner{Name: lr.Name, Class: lr.Class, Host: lr.Host, State: lr.State, JobKnown: lr.JobID != "",
-			CreatedAt: lr.CreatedAt, ListeningAt: lr.ListeningAt, CPUs: lr.EstCPUs, MemBytes: lr.EstMem,
-			MeasuredCPUs: size.MeasuredCPUs(size.Estimate{CPUs: lr.EstCPUs, Runs: lr.EstRuns}, 0)}
+			CreatedAt: lr.CreatedAt, ListeningAt: lr.ListeningAt, CPUs: lr.EstCPUs, MemBytes: lr.EstMem}
 		if est := (size.Estimate{CPUs: lr.EstCPUs, MemBytes: lr.EstMem, Blind: lr.EstBlind}); est.Watched(lr.StartedAt, now) {
 			dr.Watched = true
 			dr.CPUs, dr.MemBytes = size.Charge(est, 0, 0, true)
@@ -904,7 +900,6 @@ func (c *Controller) decideSnapshot(now time.Time, runners []decide.Runner) deci
 				c.runtimes[dd.ID] = d
 			}
 			dd.CPUs, dd.MemBytes, dd.Blind, dd.Sized, dd.Over = est.CPUs, est.MemBytes, est.Blind, "("+est.Source()+")", est.Over
-			dd.MeasuredCPUs = size.MeasuredCPUs(est, 0)
 			if dd.Name != "" {
 				dd.Sized = "for " + dd.Name + " " + dd.Sized
 			}

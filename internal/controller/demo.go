@@ -1078,7 +1078,7 @@ func (d *Demo) snapshot(w *demoWorld, t float64) decide.Snapshot {
 		e := d.estimate(w, j.spec.kind, j.class)
 		dd := decide.Demand{ID: j.id(), Class: j.class, FirstSeen: at(j.firstSeen), Name: j.spec.kind, Sized: "(" + e.Source() + ")", Blind: e.Blind}
 		if !e.Blind {
-			dd.CPUs, dd.MemBytes, dd.MeasuredCPUs = e.CPUs, e.MemBytes, size.MeasuredCPUs(e, 0)
+			dd.CPUs, dd.MemBytes = e.CPUs, e.MemBytes
 		}
 		dd.Level, dd.Ranked, dd.Expedite = d.standing(d.ops, j, t)
 		s.Demand = append(s.Demand, dd)
@@ -1111,11 +1111,6 @@ func (d *Demo) snapshot(w *demoWorld, t float64) decide.Snapshot {
 		dr := decide.Runner{Name: r.name, Class: r.class, Host: r.host, State: "starting", CreatedAt: at(r.created), Container: "running"}
 		cpus, mem := d.charge(r, t)
 		dr.CPUs, dr.MemBytes = cpus, mem
-		cpuNow := 0.0
-		if r.busy() {
-			cpuNow, _ = r.job.spec.use(t - r.started)
-		}
-		dr.MeasuredCPUs = size.MeasuredCPUs(r.est, cpuNow)
 		switch {
 		case r.busy():
 			dr.State, dr.JobKnown, dr.Working, dr.JobStartedAt, dr.ListeningAt = "busy", true, true, at(r.started), at(r.created+r.prov)

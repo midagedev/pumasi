@@ -160,7 +160,7 @@ func Forecast(s Snapshot, busy map[string]Busy, runs map[string]time.Duration, p
 			}
 			out[st.Job] = e
 			take(st.Job, name, up)
-			cur.Runners = append(cur.Runners, Runner{Name: name, Class: st.Class, Host: st.Host, CPUs: st.CPUs, MemBytes: st.MemBytes, MeasuredCPUs: st.MeasuredCPUs,
+			cur.Runners = append(cur.Runners, Runner{Name: name, Class: st.Class, Host: st.Host, CPUs: st.CPUs, MemBytes: st.MemBytes,
 				State: "busy", JobKnown: true, Working: true, Container: "running", CreatedAt: cur.Now, ListeningAt: up, JobStartedAt: up})
 		}
 		// The next end.
