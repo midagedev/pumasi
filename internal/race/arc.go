@@ -102,6 +102,8 @@ type ARC struct {
 	Scale, Extra float64
 	// NoSys: k3s and ARC's pods charged nothing.
 	NoSys bool
+	// Out: Linux hosts left out of the cluster (they run nothing).
+	Out []string
 	// Mac: the default runners of the macOS jobs.
 	Mac []Slot
 }
@@ -141,7 +143,7 @@ func ARCTuned(jobs []Job) ARC {
 // sys is what k3s and ARC's pods use on h.
 func (a ARC) sys(h Host) (cpu, mem float64) {
 	switch {
-	case a.NoSys || h.OS != "linux":
+	case a.NoSys || h.OS != "linux" || slices.Contains(a.Out, h.Name):
 		return 0, 0
 	case h.Name == k3sServer:
 		return k3sServerCPU, k3sServerMem
@@ -305,7 +307,7 @@ func RunARC(a ARC, sc Scenario, jobs []Job) Result {
 			}
 			best, bestScore := "", -1.0
 			for _, h := range Hosts {
-				if !classOf(p.class).on(h) {
+				if !classOf(p.class).on(h) || slices.Contains(a.Out, h.Name) {
 					continue
 				}
 				ac, am := a.Alloc(h)

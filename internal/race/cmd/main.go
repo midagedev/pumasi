@@ -1,5 +1,6 @@
-// Command race prints how the same stream of jobs fares on fixed runners and
-// on pumasi (package race), and with -out writes the film's run as JSON.
+// Command race prints how the same stream of jobs fares on fixed runners, on
+// k3s with ARC and on pumasi (package race), and with -out writes the film's
+// run (fixed runners and pumasi) as JSON.
 package main
 
 import (

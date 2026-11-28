@@ -93,6 +93,14 @@ func ARCPacked(jobs []Job) ARC {
 	return a
 }
 
+// ARCNoDesktop leaves the desktop out of the cluster.
+func ARCNoDesktop(jobs []Job) ARC {
+	a := ARCTuned(jobs)
+	a.Name, a.Out = "arc-nodesktop", []string{"wsl-desktop"}
+	a.Setup += "; the desktop not a node"
+	return a
+}
+
 // ARCNoSys charges nothing for k3s and ARC's own pods.
 func ARCNoSys(jobs []Job) ARC {
 	a := ARCTuned(jobs)
@@ -121,8 +129,23 @@ func fixedSetup(name string, mk func([]Job) Fixed) Setup {
 				}
 			}
 		}
+		var linux float64
+		for _, fr := range x.Frames {
+			for _, s := range f.Slots {
+				if s.Host != "mac-mini" {
+					linux += s.Mem
+				}
+			}
+			for _, h := range fr.Hosts {
+				for _, r := range h.Jobs {
+					if h.Name != "mac-mini" {
+						linux -= r.ResMem
+					}
+				}
+			}
+		}
 		n := float64(len(x.Frames))
-		x.Idle.HeldCPU, x.Idle.HeldMem = round2(cpu/n), round2(mem/n)
+		x.Idle.HeldCPU, x.Idle.HeldMem, x.Idle.LinuxMem = round2(cpu/n), round2(mem/n), round2(linux/n)
 		return x
 	}}
 }
@@ -144,6 +167,7 @@ var Compared = []Setup{
 	arcSetup("arc-peakcpu", ARCPeakCPU),
 	arcSetup("arc-packed", ARCPacked),
 	arcSetup("arc-nosys", ARCNoSys),
+	arcSetup("arc-nodesktop", ARCNoDesktop),
 	{"pumasi-nowarm", func(sc Scenario, jobs []Job) Result { sc.Warm, sc.Ahead = 0, true; return RunPumasi(sc, jobs) }},
 	{"pumasi", func(sc Scenario, jobs []Job) Result { sc.Ahead = true; return RunPumasi(sc, jobs) }},
 }
@@ -161,8 +185,9 @@ type CompareRow struct {
 	// failed for good, minutes the killed runs had run, seconds some host's
 	// jobs used more than its room.
 	Over, Killed, Failed, LostMin, HostOverSecs float64
-	// Room reserved by runners with no job, on average: cores, GiB.
-	IdleCPU, IdleMem float64
+	// Room reserved by runners with no job, on average: cores, GiB, and
+	// GiB on the Linux hosts.
+	IdleCPU, IdleMem, IdleLinux float64
 	// SlowP90: the p90 of how much longer jobs ran than alone. DeskSecs:
 	// seconds the desktop's jobs used more cores than the desktop lends.
 	SlowP90, DeskSecs float64
@@ -195,6 +220,7 @@ func Compare(setups []Setup, variants []Variant, paces [][2]float64, n int) []Co
 					row.HostOverSecs += s.HostOverSecs * f
 					row.IdleCPU += x.Idle.HeldCPU * f
 					row.IdleMem += x.Idle.HeldMem * f
+					row.IdleLinux += idleLinux(x) * f
 					row.SlowP90 += s.P90Slowdown * f
 					row.DeskSecs += deskOver(x) * f
 					var mac []float64
@@ -225,6 +251,29 @@ func Compare(setups []Setup, variants []Variant, paces [][2]float64, n int) []Co
 		}
 	}
 	return out
+}
+
+// idleLinux is the memory runners with no job held on the Linux hosts, on
+// average: a fixed setup's figure, or the runners and pods still without a
+// job in the frames.
+func idleLinux(x Result) float64 {
+	if x.Idle.LinuxMem > 0 {
+		return x.Idle.LinuxMem
+	}
+	var mem float64
+	for _, fr := range x.Frames {
+		for _, h := range Hosts {
+			if h.OS != "linux" {
+				continue
+			}
+			for _, r := range fr.host(h.Name).Jobs {
+				if r.Starting {
+					mem += r.ResMem
+				}
+			}
+		}
+	}
+	return mem / float64(len(x.Frames))
 }
 
 // deskOver is how long the jobs on a desktop used more cores than it lends.
@@ -279,14 +328,14 @@ func compareTable(rows []CompareRow) string {
 	for _, h := range Hosts {
 		hosts = append(hosts, h.Name)
 	}
-	fmt.Fprintf(w, "pushes every\trunners come up\tsetup\tmedian wait\tp90\tmax\tmac jobs: median\tp90\tmax\ton the mac\tpast runner's memory\tkilled\tfailed\tlost min\tsecs over a host\tp90 slowdown\tsecs over desktop's cpu\tidle cpu held\tidle mem held\tjobs on %s\t\n", strings.Join(hosts, "/"))
+	fmt.Fprintf(w, "pushes every\trunners come up\tsetup\tmedian wait\tp90\tmax\tmac jobs: median\tp90\tmax\ton the mac\tpast runner's memory\tkilled\tfailed\tlost min\tsecs over a host\tp90 slowdown\tsecs over desktop's cpu\tidle cpu held\tidle mem held\ton linux\tjobs on %s\t\n", strings.Join(hosts, "/"))
 	for _, r := range rows {
 		var per []string
 		for _, n := range r.PerHost {
 			per = append(per, fmt.Sprintf("%.0f", n))
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%.0f%%\t%.1f\t%.1f\t%.1f\t%.1f\t%.0f\t%.2f\t%.0f\t%.1f\t%.1fG\t%s\t\n", r.Pace, r.Variant, r.Setup, mmss(r.Median), mmss(r.P90), mmss(r.Max),
-			mmss(r.MacMedian), mmss(r.MacP90), mmss(r.MacMax), 100*r.MacOnMac, r.Over, r.Killed, r.Failed, r.LostMin, r.HostOverSecs, r.SlowP90, r.DeskSecs, r.IdleCPU, r.IdleMem, strings.Join(per, "/"))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%.0f%%\t%.1f\t%.1f\t%.1f\t%.1f\t%.0f\t%.2f\t%.0f\t%.1f\t%.1fG\t%.1fG\t%s\t\n", r.Pace, r.Variant, r.Setup, mmss(r.Median), mmss(r.P90), mmss(r.Max),
+			mmss(r.MacMedian), mmss(r.MacP90), mmss(r.MacMax), 100*r.MacOnMac, r.Over, r.Killed, r.Failed, r.LostMin, r.HostOverSecs, r.SlowP90, r.DeskSecs, r.IdleCPU, r.IdleMem, r.IdleLinux, strings.Join(per, "/"))
 	}
 	w.Flush()
 	var sysCPU, sysMem float64

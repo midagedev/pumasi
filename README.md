@@ -142,7 +142,7 @@ The two other ways teams run self-hosted runners, side by side with pumasi in a 
 | A desktop someone uses | takes jobs anyway | the scheduler does not know; someone cordons the node | no new runner while there was input in the last 15 minutes |
 | Wait median / p90 / max, pushes every 35–55 s | one runner per machine 19:44 / 39:15 / 44:25; sized to the largest job 0:31 / 1:20 / 1:47; tuned per label with the jobs known in advance 0:01 / 0:02 / 1:42 | 0:09 / 0:10 / 0:16, requests set to the largest jobs exactly | 0:01 / 0:09 / 0:21 |
 
-With requests set exactly to the largest jobs, ARC's longest waits were shorter than pumasi's in 5 of 6 flows. pumasi's median was shorter in all 6, because runners kept warm are up when the job comes. Requests with a 20% margin, or cpu requested at peak, lost ARC that edge (max 2:58 and 4:07 against pumasi's 1:18 with pushes every 25–40 s). The Mac's jobs started sooner on default runners (0:00 median) than on pumasi (0:08). `go run ./internal/race/cmd` prints every table.
+With requests set exactly to the largest jobs and the desktop used as a full node, ARC's longest waits were shorter than pumasi's in 5 of 6 flows. pumasi's median was shorter in all 6, because runners kept warm are up when the job comes. Requests with a 20% margin, cpu requested at peak, or the desktop left out of the cluster lost ARC that edge (max 2:58, 4:07 and 2:55 against pumasi's 1:18 with pushes every 25–40 s). The Mac's jobs started sooner on default runners (0:00 median) than on pumasi (0:08). `go run ./internal/race/cmd` prints every table.
 
 ## How it works
 

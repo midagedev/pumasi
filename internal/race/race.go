@@ -1,14 +1,15 @@
 // Package race runs one stream of jobs on the same four hosts several ways:
 // on fixed runners, where each host has a set number of runners and a runner
-// takes the next job of its labels whatever its size (three ways to size
-// them), and on pumasi, where the real placement (decide.Decide) starts a
-// runner for each job by what the job was measured to use (size.Learn).
+// takes the next job of its labels whatever its size (four ways to size
+// them), on ARC runner scale sets on a k3s cluster of the Linux hosts (arc.go),
+// and on pumasi, where the real placement (decide.Decide) starts a runner for
+// each job by what the job was measured to use (size.Learn).
 // Anyone can make the numbers again:
 //
 //	go run ./internal/race/cmd
 //
 // It is a simulation: the jobs are the demo's (internal/controller/demo.go)
-// and nothing fails. Where the jobs on a host want more cores than it has,
+// and nothing fails but a job ARC's pod memory limit kills. Where the jobs on a host want more cores than it has,
 // they all slow down in proportion (see pace), and cpu pressure rises as
 // Linux would report it, roughly.
 package race
@@ -460,6 +461,9 @@ type Idle struct {
 	HeldCPU float64 `json:"heldCpu"`
 	HeldMem float64 `json:"heldMem"`
 	PeakMem float64 `json:"peakMem"`
+	// LinuxMem: of HeldMem, what was held on the Linux hosts (set by
+	// CompareTable's setups for fixed runners; the others' is in their frames).
+	LinuxMem float64 `json:"linuxMem,omitempty"`
 	// Delayed: jobs that waited a round in which the same placement, with
 	// the runners kept warm and still without a job gone, would have started
 	// them; DelayedSecs: those rounds, seconds in all; DelayedMax: the most

@@ -261,12 +261,12 @@ Teams run self-hosted runners in three ways. The harness now runs all three on t
 
 | Claim | True only if | Held? |
 |---|---|---|
-| pumasi waits less than default runners | pumasi's p90 and max are both lower than one runner per machine and than `fixed` (sized to the largest job), at every pace | Yes, at all three paces and both ways of coming up. Not claimed against `fixed-per-class` and `fixed-split`, which know the stream in advance; they beat pumasi on median and p90 at 35–55 s |
-| pumasi waits less than ARC when nothing changes | pumasi's p90 and max are both lower than ARC's with requests tuned as `fixed-per-class` is | **No.** It held in 1 of 6 cases (35–55 s, native). In the other 5, ARC's max was lower and in 4 its p90 too. pumasi's median is lower in all 6 |
+| pumasi waits less than default runners | pumasi's p90 and max are both lower than one runner per machine and than `fixed` (sized to the largest job), at every pace | Yes, at all three paces and both ways of coming up. Not claimed against `fixed-per-class` and `fixed-split`, which know the stream in advance; at 35–55 s their p90 is lower than pumasi's (the median ties at 0:01) |
+| pumasi waits less than ARC when nothing changes | pumasi's p90 and max are both lower than ARC's with requests tuned as `fixed-per-class` is | **No.** It held in 1 of 6 cases (35–55 s, native). In the other 5, ARC's max was lower (by 3–21 s) and in 4 its p90 too. pumasi's median is lower in all 6. With the desktop left out of the cluster, it holds in all 6 |
 | When jobs grow after the requests were set, ARC kills jobs or overflows hosts, and pumasi does neither | with limit = request ARC has kills and lost minutes; with no limit it has seconds over a host's memory; pumasi has neither in every drift case | Yes |
 | The Mac's jobs run on default runners beside the cluster | no macOS job on a k3s node, every macOS job on the Mac's default runners | Yes (tested). That they wait less on pumasi: **no**, they wait more (0:08 median against 0:00) |
 | k3s costs memory and cpu on every node | from the cited figures | Yes, 2.55G and 0.17 cpu in all. Without that cost ARC's waits move by 0–10 s |
-| Room held by runners with no job, one definition for all | shown | pumasi holds more than ARC (45G against 13G at 35–55 s), less than the tuned default runners (78–85G) |
+| Room held by runners with no job, one definition for all | shown | On the Linux hosts pumasi holds far more than ARC (43G against 6G at 35–55 s), and less than the tuned default runners (71–78G) |
 
 **How ARC is modelled, and the source of each figure.** Where no source gives a number, it says assumption; each assumption has a run on either side of it.
 
@@ -278,8 +278,8 @@ Teams run self-hosted runners in three ways. The harness now runs all three on t
 | k3s's own use | server node 1.6G and 0.06 cpu, each agent node 0.275G and 0.03 cpu | [k3s resource profiling](https://docs.k3s.io/reference/resource-profiling) (95th percentile: server with a workload 1596–1606M, 6% of a core; agent 275M, 3%) |
 | ARC's controller and listeners | 0.4G and 0.05 cpu on the server node | Assumption. The controller chart's commented example is 128Mi; no measured figure was found |
 | Requests | memory: each class's largest job in the stream, rounded up to a whole GiB, as `fixed-per-class` slots are sized (known in advance, no margin). cpu: that job's average cores over 1.5, pumasi's own `cpuOvercommit`; no cpu limit | Assumption: what an operator who knew the jobs would write. The chart sets no requests. Variants: memory with pumasi's 20% margin (`arc-margin`), cpu at peak cores (`arc-peakcpu`), memory at the class's median job with no limit (`arc-packed`) |
-| Time from assignment to the pod taking the job | the same as a pumasi runner once placed (8 s, or the native distribution measured on real hosts) | Assumption. No source isolates a cached image: a cached pod went Pending to Running in about 1 s ([#4155](https://github.com/actions/actions-runner-controller/issues/4155)); users report about 20 s between running and total time ([#3080](https://github.com/actions/actions-runner-controller/discussions/3080)), 30–90 s ([#3704](https://github.com/actions/actions-runner-controller/issues/3704)), and 0 to 30 runners in 15 s ([#3276](https://github.com/actions/actions-runner-controller/issues/3276)). Variants: half the time (`arc-fast`), 20 s more (`arc-slow`) |
-| Memory limit | limit = request: a job is killed the moment it passes it, rerun once at once, and if killed again left failed. Without a limit, a job uses what it needs and the node may go over | Fail fast is the kind reading: in [#4155](https://github.com/actions/actions-runner-controller/issues/4155) and [#4436](https://github.com/actions/actions-runner-controller/issues/4436) an OOMKilled pod hangs, and the job ends only at a 10-minute timeout or `timeout-minutes`. Kubelet eviction under node pressure is not modelled |
+| Time from assignment to the pod taking the job | the same as a pumasi runner once placed (8 s, or the native distribution measured on real hosts) | Assumption. No source measures it with the image already on the node: a re-created pod went from Pending to Running in about 1 s on k3d ([#4155](https://github.com/actions/actions-runner-controller/issues/4155)); users report about 20 s between a job's running time and total time ([#3080](https://github.com/actions/actions-runner-controller/discussions/3080)), jobs waiting 30 to over 90 s for a runner ([#3704](https://github.com/actions/actions-runner-controller/issues/3704)), and 30 pods created in 15 s ([#3276](https://github.com/actions/actions-runner-controller/issues/3276)). Variants: half the time (`arc-fast`), 20 s more (`arc-slow`) |
+| Memory limit | limit = request: a job is killed the moment it passes it, rerun once at once, and if killed again left failed. Without a limit, a job uses what it needs and the node may go over | Fail fast is the kind reading: in [#4155](https://github.com/actions/actions-runner-controller/issues/4155) an OOMKilled runner pod stays Running and is cleaned up only after a 10-minute timeout, and in [#4436](https://github.com/actions/actions-runner-controller/issues/4436) (cgroup v2, dind) the pod hangs and the job ends only at `timeout-minutes`. Kubelet eviction under node pressure is not modelled |
 | A desktop someone sits at | not run for any setup: the harness has no such variant | Kubernetes has no notion of a person at the node; someone has to cordon it |
 
 pumasi's own agent and controller use memory too. It was not measured, and the harness charges nothing for it. Default runners as services are charged nothing either.
@@ -288,26 +288,26 @@ pumasi's own agent and controller use memory too. It was not measured, and the h
 
 Runners and pods up in 8 seconds:
 
-| Setup | 35–55 s | 25–40 s | 15–25 s | Mac jobs | Idle held | Jobs on server / Mac / desktop / spare |
+| Setup | 35–55 s | 25–40 s | 15–25 s | Mac jobs | Idle held (on Linux) | Jobs on server / Mac / desktop / spare |
 |---|---|---|---|---|---|---|
-| One default runner per machine | 19:44 / 39:15 / 44:25 | 21:52 / 42:38 / 47:38 | 23:56 / 46:01 / 51:18 | 1:37 / 2:55 / 2:55 | 6.6 cpu / 18.8G | 38 / 7 / 38 / 39 |
-| Default, sized to the largest job | 0:31 / 1:20 / 1:47 | 1:50 / 3:57 / 4:36 | 3:22 / 6:56 / 7:52 | 0:00 / 0:01 / 0:01 | 13.1 cpu / 32.1G | 76 / 7 / 19 / 19 |
-| Default, split (tuned) | 0:01 / 0:05 / 0:27 | 0:06 / 0:30 / 1:24 | 1:12 / 2:25 / 3:21 | 0:00 / 0:01 / 0:01 | 27.3 cpu / 77.7G | 98 / 7 / 15 / 2 |
-| Default, per class (tuned) | 0:01 / 0:02 / 1:42 | 0:01 / 0:12 / 2:19 | 0:46 / 1:47 / 4:09 | 0:00 / 0:01 / 0:01 | 35.4 cpu / 85.4G | 85 / 7 / 19 / 10 |
-| k3s + ARC | 0:09 / 0:10 / 0:16 | 0:09 / 0:21 / 1:15 | 0:20 / 2:10 / 3:21 | 0:00 / 0:01 / 0:01 | 5.1 cpu / 12.9G | 51 / 7 / 29 / 35 |
-| k3s + ARC, `minRunners` 1 | 0:08 / 0:11 / 0:22 | 0:08 / 0:28 / 1:10 | 0:40 / 2:09 / 3:38 | 0:00 / 0:01 / 0:01 | 12.8 cpu / 41.9G | 52 / 7 / 31 / 32 |
-| pumasi, without `warm` | 0:09 / 0:10 / 0:39 | 0:09 / 0:25 / 1:26 | 0:15 / 2:21 / 3:38 | 0:08 / 0:09 / 0:09 | 2.1 cpu / 5.1G | 74 / 7 / 6 / 35 |
-| pumasi | 0:01 / 0:09 / 0:21 | 0:05 / 0:24 / 1:18 | 0:15 / 2:11 / 3:42 | 0:08 / 0:09 / 0:09 | 20.0 cpu / 45.0G | 70 / 7 / 14 / 31 |
+| One default runner per machine | 19:44 / 39:15 / 44:25 | 21:52 / 42:38 / 47:38 | 23:56 / 46:01 / 51:18 | 1:37 / 2:55 / 2:55 | 6.6 cpu / 18.8G (2.9G) | 38 / 7 / 38 / 39 |
+| Default, sized to the largest job | 0:31 / 1:20 / 1:47 | 1:50 / 3:57 / 4:36 | 3:22 / 6:56 / 7:52 | 0:00 / 0:01 / 0:01 | 13.1 cpu / 32.1G (24.2G) | 76 / 7 / 19 / 19 |
+| Default, split (tuned) | 0:01 / 0:05 / 0:27 | 0:06 / 0:30 / 1:24 | 1:12 / 2:25 / 3:21 | 0:00 / 0:01 / 0:01 | 27.3 cpu / 77.7G (70.5G) | 98 / 7 / 15 / 2 |
+| Default, per class (tuned) | 0:01 / 0:02 / 1:42 | 0:01 / 0:12 / 2:19 | 0:46 / 1:47 / 4:09 | 0:00 / 0:01 / 0:01 | 35.4 cpu / 85.4G (78.1G) | 85 / 7 / 19 / 10 |
+| k3s + ARC | 0:09 / 0:10 / 0:16 | 0:09 / 0:21 / 1:15 | 0:20 / 2:10 / 3:21 | 0:00 / 0:01 / 0:01 | 5.1 cpu / 12.9G (5.6G) | 51 / 7 / 29 / 35 |
+| k3s + ARC, `minRunners` 1 | 0:08 / 0:11 / 0:22 | 0:08 / 0:28 / 1:10 | 0:40 / 2:09 / 3:38 | 0:00 / 0:01 / 0:01 | 12.8 cpu / 41.9G (34.7G) | 52 / 7 / 31 / 32 |
+| pumasi, without `warm` | 0:09 / 0:10 / 0:39 | 0:09 / 0:25 / 1:26 | 0:15 / 2:21 / 3:38 | 0:08 / 0:09 / 0:09 | 2.1 cpu / 5.1G (4.7G) | 74 / 7 / 6 / 35 |
+| pumasi | 0:01 / 0:09 / 0:21 | 0:05 / 0:24 / 1:18 | 0:15 / 2:11 / 3:42 | 0:08 / 0:09 / 0:09 | 20.0 cpu / 45.0G (42.6G) | 70 / 7 / 14 / 31 |
 
 Native boot times and `needs:`:
 
-| Setup | 35–55 s | 25–40 s | 15–25 s | Mac jobs | Idle held |
+| Setup | 35–55 s | 25–40 s | 15–25 s | Mac jobs | Idle held (on Linux) |
 |---|---|---|---|---|---|
-| Default, sized to the largest job | 0:12 / 0:52 / 1:16 | 0:57 / 2:14 / 2:42 | 1:36 / 3:56 / 4:35 | 0:00 / 0:01 / 0:01 | 17.0 cpu / 42.6G |
-| Default, per class (tuned) | 0:01 / 0:02 / 1:21 | 0:01 / 0:08 / 2:18 | 0:34 / 1:26 / 3:52 | 0:00 / 0:01 / 0:01 | 39.6 cpu / 95.9G |
-| k3s + ARC | 0:07 / 0:10 / 0:29 | 0:07 / 0:18 / 0:54 | 0:08 / 1:22 / 2:12 | 0:00 / 0:01 / 0:01 | 5.2 cpu / 12.5G |
-| k3s + ARC, `minRunners` 1 | 0:04 / 0:07 / 0:22 | 0:06 / 0:20 / 1:02 | 0:07 / 1:40 / 2:52 | 0:00 / 0:01 / 0:01 | 13.2 cpu / 42.9G |
-| pumasi | 0:01 / 0:06 / 0:19 | 0:02 / 0:19 / 0:57 | 0:06 / 1:36 / 2:30 | 0:06 / 0:13 / 0:13 | 21.6 cpu / 49.2G |
+| Default, sized to the largest job | 0:12 / 0:52 / 1:16 | 0:57 / 2:14 / 2:42 | 1:36 / 3:56 / 4:35 | 0:00 / 0:01 / 0:01 | 17.0 cpu / 42.6G (34.1G) |
+| Default, per class (tuned) | 0:01 / 0:02 / 1:21 | 0:01 / 0:08 / 2:18 | 0:34 / 1:26 / 3:52 | 0:00 / 0:01 / 0:01 | 39.6 cpu / 95.9G (87.7G) |
+| k3s + ARC | 0:07 / 0:10 / 0:29 | 0:07 / 0:18 / 0:54 | 0:08 / 1:22 / 2:12 | 0:00 / 0:01 / 0:01 | 5.2 cpu / 12.5G (4.1G) |
+| k3s + ARC, `minRunners` 1 | 0:04 / 0:07 / 0:22 | 0:06 / 0:20 / 1:02 | 0:07 / 1:40 / 2:52 | 0:00 / 0:01 / 0:01 | 13.2 cpu / 42.9G (34.6G) |
+| pumasi | 0:01 / 0:06 / 0:19 | 0:02 / 0:19 / 0:57 | 0:06 / 1:36 / 2:30 | 0:06 / 0:13 / 0:13 | 21.6 cpu / 49.2G (46.1G) |
 
 ARC with each assumption moved (8 seconds; the other rows' figures stay as above):
 
@@ -320,12 +320,14 @@ ARC with each assumption moved (8 seconds; the other rows' figures stay as above
 | cpu requests at peak cores | 0:09 / 0:21 / 1:16 | 0:22 / 1:15 / 4:07 | 1:10 / 3:38 / 6:11 | |
 | Memory at the class's median job, no limit | 0:09 / 0:10 / 0:10 | 0:09 / 0:10 / 0:23 | 0:11 / 0:59 / 2:17 | 49 jobs per run past their request; a host over its memory 2 / 14 / 126 s per run |
 | k3s charged nothing | 0:09 / 0:10 / 0:17 | 0:09 / 0:18 / 1:13 | 0:23 / 2:00 / 3:21 | |
+| The desktop not a node | 0:09 / 0:16 / 0:51 | 0:15 / 1:10 / 2:55 | 0:58 / 3:30 / 5:05 | its 29 jobs per run go to the servers |
 
-- Where pumasi wins: the median. Runners kept warm are up when the job comes; an ARC pod comes up after the job, so ARC's median is its boot time (0:07–0:09 against 0:01–0:02 at the two quieter paces). `minRunners: 1` keeps one pod per scale set, which covers one job of a push's five pr checks: the median moves by 1–3 seconds, and it holds 42G.
-- Where pumasi loses: the tail, when ARC's requests are exactly the stream's largest jobs. ARC's max is lower in 5 of 6 cases, by 3–21 s, and it gains most in the busiest flow (3:21 against 3:42, and 2:12 against 2:30 with native boot times). Three things give it that: requests with no margin (pumasi adds 20% to the largest run it measured), a desktop used like any node (ARC put 22–29 jobs per run on it, pumasi 10–14: pumasi uses a desktop after the servers fill and keeps to its cpu budget), and no pressure check holding a host back.
-  The edge goes as soon as one of those is not exact: with a 20% margin ARC's max is 2:58 against pumasi's 1:18 at 25–40 s, and with requests at peak cores 4:07.
+- Where pumasi wins: the median. Runners kept warm are up when the job comes; an ARC pod comes up after the job, so ARC's median is its boot time (0:07–0:09 against 0:01–0:05 at the two quieter paces). `minRunners: 1` keeps one pod per scale set, which covers one job of a push's four or five pr checks: the median moves by 1–3 seconds, and it holds 42G.
+- Where pumasi loses: the tail, when ARC's requests are exactly the stream's largest jobs. ARC's max is lower in 5 of 6 cases, by 3–21 s (two of them by 3 s, about one round), and it gains most in the busiest flow (3:21 against 3:42, and 2:12 against 2:30 with native boot times).
+  Each run that moves one of ARC's settings takes the edge away: memory requests with pumasi's 20% margin (max 2:58 against pumasi's 1:18 at 25–40 s), cpu requested at peak cores instead of shared 1.5 times (4:07), and most of all the desktop. ARC uses it as a full node and put 22–30 jobs per run on it, where pumasi put 9–14 (pumasi uses a desktop after the servers fill, and keeps to its cpu budget; ARC's jobs went over the desktop's cpu budget for up to 16 s per run). Left out of the cluster, ARC's max goes to 0:51, 2:55 and 5:05 at the three paces, above pumasi's in every case.
+  That pumasi stops placing on a host under cpu pressure, and ARC does not, was not run on its own.
 - The Mac: on default runners its jobs start at once (0:00–0:01) since the Mac is lightly loaded. On pumasi they wait for a runner to boot (0:05–0:08 median). What the hybrid costs is two systems to run, not wait.
-- Idle room: an ARC pod holds its requests only while it boots, so ARC holds under a third of what pumasi's warm runners hold. pumasi's are in room no waiting job wants, and give way (see `warm` above).
+- Idle room: an ARC pod holds its requests only while it boots, so on the Linux hosts ARC holds 4–8G without a job, pumasi 22–46G (most of ARC's 12–18G in all is the Mac's two default runners standing idle). pumasi's are in room no waiting job wants, and give way (see `warm` above).
 
 **When the jobs change.** ARC's requests tuned before the change, like `fixed-per-class` above, with a limit and without one, and tuned again knowing the change. Pushes every 35–55 seconds, mean of 10 seeds, per run. Wait median / p90 / max; jobs killed at the limit (reruns counted) / failed for good / minutes the killed runs had run; seconds some host's jobs used more than its memory:
 
