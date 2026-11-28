@@ -363,6 +363,9 @@ type HostFrame struct {
 	// Pace: the share of the cores everyone wanted that they got (1 = no wait).
 	Pace float64 `json:"pace"`
 	PSI  float64 `json:"psi,omitempty"` // cpu pressure, some avg10 (linux)
+	// What the host's cluster software (k3s, ARC's own pods) uses: cores, GiB.
+	SysCPU float64 `json:"sysCpu,omitempty"`
+	SysMem float64 `json:"sysMem,omitempty"`
 }
 
 // Frame is the world after a placement round.
@@ -415,6 +418,13 @@ type Summary struct {
 	MemPressSecs float64 `json:"memPressSecs"`
 	OOM          int     `json:"oom"`
 	OOMSecs      float64 `json:"oomSecs"`
+	// Killed: jobs the kernel killed at their runner's memory limit (an ARC
+	// pod whose limit is its request), reruns included; Failed: of the jobs,
+	// those killed again on their rerun, left failed; LostSecs: the seconds
+	// the killed runs had run.
+	Killed   int     `json:"killed,omitempty"`
+	Failed   int     `json:"failed,omitempty"`
+	LostSecs float64 `json:"lostSecs,omitempty"`
 }
 
 // Result is one setup's run.
@@ -514,7 +524,7 @@ func summarize(res *Result, jobs []Job, ends []float64) {
 		var c, m, hm float64
 		any, over, press, oom := false, false, false, false
 		for _, h := range f.Hosts {
-			var used float64
+			used := h.SysMem
 			for _, r := range h.Jobs {
 				c, m, hm = c+r.CPU, m+r.Mem, hm+r.ResMem
 				any = any || !r.Starting
@@ -547,7 +557,7 @@ func summarize(res *Result, jobs []Job, ends []float64) {
 		s.CPUUse, s.MemUse, s.MemHeld = cpu/n/roomCPU, mem/n/roomMem, held/n/roomMem
 	}
 	s.CPUUse, s.MemUse, s.MemHeld, s.PeakPSI, s.HostMemPeak = round2(s.CPUUse), round2(s.MemUse), round2(s.MemHeld), math.Round(s.PeakPSI), round2(s.HostMemPeak)
-	s.OverRunner = res.Summary.OverRunner
+	s.OverRunner, s.Killed, s.Failed, s.LostSecs = res.Summary.OverRunner, res.Summary.Killed, res.Summary.Failed, res.Summary.LostSecs
 	res.Summary = s
 }
 
@@ -575,9 +585,12 @@ const (
 )
 
 // machines is the state of the hosts that outlives a tick: their pressure.
-type machines struct{ psi, mem map[string]float64 }
+// sys: the cores a host's cluster software takes besides its other use.
+type machines struct{ psi, mem, sys map[string]float64 }
 
-func newMachines() *machines { return &machines{psi: map[string]float64{}, mem: map[string]float64{}} }
+func newMachines() *machines {
+	return &machines{psi: map[string]float64{}, mem: map[string]float64{}, sys: map[string]float64{}}
+}
 
 // psiMem is memory pressure as pumasi would read it on a linux host: none
 // while the jobs leave the memory the host keeps back, rising through it to
@@ -595,7 +608,7 @@ func (m *machines) psiMem(h Host) float64 {
 func (m *machines) pace(t float64, runs []*run, jobs []Job) map[string]float64 {
 	out := map[string]float64{}
 	for _, h := range Hosts {
-		want := h.OtherCPU
+		want := h.OtherCPU + m.sys[h.Name]
 		for _, r := range runs {
 			if r.host == h.Name {
 				c, _ := jobs[r.job].use(r.work)
@@ -795,25 +808,8 @@ func Split(jobs []Job) Fixed {
 // which nobody can). Leftover room goes to the class that asks most per runner.
 func PerClass(jobs []Job) Fixed {
 	f := Fixed{Name: "fixed-per-class", Setup: "runners per class, each sized to its class's largest job; each host's memory split between its classes by what this stream asks of each, known in advance"}
-	size := map[string][2]float64{}
+	size := classSizes(jobs)
 	ask := map[string]float64{}
-	for _, c := range Classes {
-		var cpu, mem float64
-		for _, k := range Kinds {
-			if k.Class == c.Name {
-				kc, km := peak(k)
-				cpu, mem = math.Max(cpu, kc), math.Max(mem, math.Ceil(km))
-			}
-		}
-		// Jobs larger than their kind ever was (they grew, or are new) are
-		// sized by what they used: the stream is known in advance.
-		for _, j := range jobs {
-			if kindOf(j.Kind).Class == c.Name {
-				cpu, mem = math.Max(cpu, j.CPU), math.Max(mem, math.Ceil(j.Mem))
-			}
-		}
-		size[c.Name] = [2]float64{cpu, mem}
-	}
 	for _, j := range jobs {
 		c := kindOf(j.Kind).Class
 		ask[c] += j.Dur * size[c][1]
@@ -877,6 +873,40 @@ func PerClass(jobs []Job) Fixed {
 				f.Slots = append(f.Slots, Slot{Host: h.Name, Classes: []string{c}, CPU: size[c][0], Mem: size[c][1]})
 			}
 		}
+	}
+	return f
+}
+
+// classSizes is each class's largest job, cores and GiB rounded up to a
+// whole GiB: of its kinds, and of the jobs of jobs larger than their kind
+// ever was (they grew, or are new), as the stream is known in advance.
+func classSizes(jobs []Job) map[string][2]float64 {
+	size := map[string][2]float64{}
+	for _, c := range Classes {
+		var cpu, mem float64
+		for _, k := range Kinds {
+			if k.Class == c.Name {
+				kc, km := peak(k)
+				cpu, mem = math.Max(cpu, kc), math.Max(mem, math.Ceil(km))
+			}
+		}
+		for _, j := range jobs {
+			if kindOf(j.Kind).Class == c.Name {
+				cpu, mem = math.Max(cpu, j.CPU), math.Max(mem, math.Ceil(j.Mem))
+			}
+		}
+		size[c.Name] = [2]float64{cpu, mem}
+	}
+	return size
+}
+
+// One is the plainest setup: one runner on each machine, taking every job
+// the machine's labels take, with the whole machine to itself.
+func One() Fixed {
+	f := Fixed{Name: "fixed-one", Setup: "one runner per machine, taking any job of the host's labels"}
+	for _, h := range Hosts {
+		rc, rm := h.Room()
+		f.Slots = append(f.Slots, Slot{Host: h.Name, Classes: classesOn(h), CPU: rc, Mem: float64(rm) / gb})
 	}
 	return f
 }

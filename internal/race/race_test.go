@@ -298,3 +298,118 @@ func TestAheadRunnersAreUpWhenTheJobComes(t *testing.T) {
 		t.Fatalf("%d runners started ahead, %d taken", started, taken)
 	}
 }
+
+// Every compared setup runs every job, with jobs that need others too: each
+// job is seen running, and the last frame has all done and none waiting.
+func TestEveryComparedSetupRunsEveryJob(t *testing.T) {
+	for _, needs := range []bool{false, true} {
+		sc := Film
+		sc.Needs, sc.Native = needs, needs
+		jobs := Stream(sc)
+		for _, st := range Compared {
+			x := st.Run(sc, jobs)
+			last := x.Frames[len(x.Frames)-1]
+			if last.Done != len(jobs) || len(last.Waiting) != 0 {
+				t.Fatalf("%s: last frame done %d of %d, %d waiting", st.Name, last.Done, len(jobs), len(last.Waiting))
+			}
+			if on := where(x); len(on) != len(jobs) {
+				t.Fatalf("%s: %d jobs ran, want %d", st.Name, len(on), len(jobs))
+			}
+			for i, w := range x.Waits {
+				if w < 0 {
+					t.Fatalf("%s: job %d started before it came", st.Name, jobs[i].ID)
+				}
+			}
+		}
+	}
+}
+
+// arcRuns are ARC's runs on the film's stream, busy, with jobs that need
+// others, and grown after the requests were set.
+func arcRuns() []Result {
+	var out []Result
+	for _, mk := range []func([]Job) ARC{ARCTuned, ARCMin1, ARCNoLimit, ARCPacked, ARCPeakCPU, ARCSlow} {
+		for _, sc := range []Scenario{Film, {Seed: 3, Pushes: 18, Every: [2]float64{15, 25}, Provision: 8, Native: true, Needs: true}} {
+			out = append(out, RunARC(mk(Stream(sc)), sc, Stream(sc)))
+			sc.Drift = Drifts[0]
+			out = append(out, RunARC(mk(Stream(sc.Before())), sc, Stream(sc)))
+		}
+	}
+	return out
+}
+
+// The scheduler never binds pods whose requests pass a node's allocatable,
+// and nothing runs on a k3s node but pods.
+func TestARCNeverBindsPastAllocatable(t *testing.T) {
+	a := ARC{}
+	for _, x := range arcRuns() {
+		for _, f := range x.Frames {
+			for _, h := range Hosts {
+				if h.OS != "linux" {
+					continue
+				}
+				ac, am := a.Alloc(h)
+				var c, m float64
+				for _, r := range f.host(h.Name).Jobs {
+					if r.Slot != 0 {
+						t.Fatalf("%s: a default runner on k3s node %s", x.Name, h.Name)
+					}
+					c, m = c+r.ResCPU, m+r.ResMem
+				}
+				if c > ac+1e-9 || m > am+1e-9 {
+					t.Fatalf("%s: %s has %.2fcpu/%.2fG requested at %gs, allocatable %.2f/%.2f", x.Name, h.Name, c, m, f.T, ac, am)
+				}
+			}
+		}
+	}
+}
+
+// The Mac cannot join k3s: with ARC, every macOS job runs on the Mac's
+// default runners and no Linux job runs on the Mac.
+func TestARCMacJobsStayOffK3s(t *testing.T) {
+	for _, x := range arcRuns() {
+		for _, f := range x.Frames {
+			for _, h := range f.Hosts {
+				for _, r := range h.Jobs {
+					if r.ID == 0 {
+						continue
+					}
+					mac := classOf(kindOf(r.Kind).Class).OS == "macos"
+					if mac != (h.Name == "mac-mini") || (mac && r.Slot == 0) {
+						t.Fatalf("%s: %s (job %d) on %s, slot %d", x.Name, r.Kind, r.ID, h.Name, r.Slot)
+					}
+				}
+			}
+		}
+	}
+}
+
+// A job past its pod's memory limit (= its request) is killed the moment it
+// passes it, rerun once, killed again and left failed; without a limit it
+// runs to its end and counts as past its runner's memory.
+func TestARCKillsAtTheLimit(t *testing.T) {
+	jobs := []Job{{ID: 1, Kind: "lint", At: 0, Dur: 100, CPU: 0.5, Mem: 5}}
+	a := ARC{Name: "arc", Req: map[string][2]float64{"pr-checks": {1, 4}}, Limit: true, Scale: 1}
+	x := RunARC(a, Film, jobs)
+	s := x.Summary
+	// Its memory passes 4G 15s in (0.3 + 0.7 * el/20 of 5G): killed at the next tick, twice.
+	if s.Killed != 2 || s.Failed != 1 || s.OverRunner != 1 || s.LostSecs < 30 || s.LostSecs > 36 {
+		t.Fatalf("killed %d, failed %d, over %d, lost %gs", s.Killed, s.Failed, s.OverRunner, s.LostSecs)
+	}
+	a.Limit = false
+	s = RunARC(a, Film, jobs).Summary
+	if s.Killed != 0 || s.Failed != 0 || s.OverRunner != 1 || s.Done < 100 {
+		t.Fatalf("no limit: killed %d, failed %d, over %d, done %g", s.Killed, s.Failed, s.OverRunner, s.Done)
+	}
+	// Jobs grown 30% after the requests were set: killed with the limit,
+	// over a host's memory without it.
+	for seed := uint64(1); seed <= 3; seed++ {
+		sc := Film
+		sc.Seed, sc.Drift = seed, Drifts[0]
+		rs := DriftRun(sc)
+		arc, nolimit := rs[5].Summary, rs[6].Summary
+		if arc.Killed == 0 || arc.LostSecs == 0 || arc.HostOverSecs != 0 || nolimit.Killed != 0 || nolimit.HostOverSecs == 0 {
+			t.Fatalf("seed %d: limit %+v, no limit %+v", seed, arc, nolimit)
+		}
+	}
+}

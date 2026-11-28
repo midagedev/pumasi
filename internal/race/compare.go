@@ -1,0 +1,300 @@
+package race
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/midagedev/pumasi/internal/size"
+)
+
+// ARC's variants, each changing one thing of ARCTuned.
+
+// ARCMin1 keeps one pod listening per scale set (minRunners 1).
+func ARCMin1(jobs []Job) ARC {
+	a := ARCTuned(jobs)
+	a.Name, a.MinRunners = "arc-min1", 1
+	a.Setup += "; minRunners 1"
+	return a
+}
+
+// ARCNoLimit has no memory limit: a job past its request uses what it needs.
+func ARCNoLimit(jobs []Job) ARC {
+	a := ARCTuned(jobs)
+	a.Name, a.Limit = "arc-nolimit", false
+	a.Setup += "; no memory limit"
+	return a
+}
+
+// ARCFast: a pod comes up in half a pumasi runner's time (assumption: a
+// cached image's pod goes from Pending to Running in about a second).
+func ARCFast(jobs []Job) ARC {
+	a := ARCTuned(jobs)
+	a.Name, a.Scale = "arc-fast", 0.5
+	a.Setup += "; pods up in half a pumasi runner's time"
+	return a
+}
+
+// ARCSlow: a pod takes 20s more than a pumasi runner (assumption, from the
+// reports of 20-90s between a job's assignment and its start).
+func ARCSlow(jobs []Job) ARC {
+	a := ARCTuned(jobs)
+	a.Name, a.Extra = "arc-slow", 20
+	a.Setup += "; pods up 20s later than a pumasi runner"
+	return a
+}
+
+// ARCMargin requests memory with the margin pumasi adds to the largest run
+// it measured (size.Margin), as one would who does not know the stream in
+// advance.
+func ARCMargin(jobs []Job) ARC {
+	a := ARCTuned(jobs)
+	a.Name = "arc-margin"
+	a.Setup += fmt.Sprintf("; memory requests %g times the largest job", size.Margin)
+	for c, r := range a.Req {
+		a.Req[c] = [2]float64{r[0], math.Ceil(r[1]*size.Margin*10) / 10}
+	}
+	return a
+}
+
+// ARCPeakCPU requests each class's largest job's peak cores, the slots of
+// fixed-per-class, with no cpu shared beyond them.
+func ARCPeakCPU(jobs []Job) ARC {
+	a := ARCTuned(jobs)
+	a.Name = "arc-peakcpu"
+	a.Setup += "; cpu requests at the largest job's peak cores"
+	for c, s := range classSizes(jobs) {
+		if r, ok := a.Req[c]; ok {
+			a.Req[c] = [2]float64{s[0], r[1]}
+		}
+	}
+	return a
+}
+
+// ARCPacked requests each class's median job's memory (rounded up to half a
+// GiB), with no limit: more pods fit, and a large job may overflow its node.
+func ARCPacked(jobs []Job) ARC {
+	a := ARCTuned(jobs)
+	a.Name, a.Limit = "arc-packed", false
+	a.Setup += "; memory requests at the class's median job, no limit"
+	for c, r := range a.Req {
+		var mems []float64
+		for _, j := range jobs {
+			if kindOf(j.Kind).Class == c {
+				mems = append(mems, j.Mem)
+			}
+		}
+		if len(mems) > 0 {
+			a.Req[c] = [2]float64{r[0], math.Ceil(quantile(mems, 0.5)*2) / 2}
+		}
+	}
+	return a
+}
+
+// ARCNoSys charges nothing for k3s and ARC's own pods.
+func ARCNoSys(jobs []Job) ARC {
+	a := ARCTuned(jobs)
+	a.Name, a.NoSys = "arc-nosys", true
+	a.Setup += "; k3s charged nothing"
+	return a
+}
+
+func arcSetup(name string, mk func([]Job) ARC) Setup {
+	return Setup{name, func(sc Scenario, jobs []Job) Result { return RunARC(mk(jobs), sc, jobs) }}
+}
+
+// fixedSetup runs f and counts the room its idle runners' slots reserve.
+func fixedSetup(name string, mk func([]Job) Fixed) Setup {
+	return Setup{name, func(sc Scenario, jobs []Job) Result {
+		f := mk(jobs)
+		x := RunFixed(f, jobs)
+		var cpu, mem float64
+		for _, fr := range x.Frames {
+			for _, s := range f.Slots {
+				cpu, mem = cpu+s.CPU, mem+s.Mem
+			}
+			for _, h := range fr.Hosts {
+				for _, r := range h.Jobs {
+					cpu, mem = cpu-r.ResCPU, mem-r.ResMem
+				}
+			}
+		}
+		n := float64(len(x.Frames))
+		x.Idle.HeldCPU, x.Idle.HeldMem = round2(cpu/n), round2(mem/n)
+		return x
+	}}
+}
+
+// Compared are the setups CompareTable sets side by side: default runners
+// (one per machine, and the three ways of several per machine), ARC on k3s
+// with the Mac beside it (as tuned, and each sensitivity), and pumasi
+// without runners kept warm and as configured (warm and ahead on).
+var Compared = []Setup{
+	fixedSetup("fixed-one", func([]Job) Fixed { return One() }),
+	fixedSetup("fixed", func([]Job) Fixed { return Uniform() }),
+	fixedSetup("fixed-split", Split),
+	fixedSetup("fixed-per-class", PerClass),
+	arcSetup("arc", ARCTuned),
+	arcSetup("arc-min1", ARCMin1),
+	arcSetup("arc-fast", ARCFast),
+	arcSetup("arc-slow", ARCSlow),
+	arcSetup("arc-margin", ARCMargin),
+	arcSetup("arc-peakcpu", ARCPeakCPU),
+	arcSetup("arc-packed", ARCPacked),
+	arcSetup("arc-nosys", ARCNoSys),
+	{"pumasi-nowarm", func(sc Scenario, jobs []Job) Result { sc.Warm, sc.Ahead = 0, true; return RunPumasi(sc, jobs) }},
+	{"pumasi", func(sc Scenario, jobs []Job) Result { sc.Ahead = true; return RunPumasi(sc, jobs) }},
+}
+
+// ComparePaces: the film's pace, the busy one, and the busiest the docs use.
+var ComparePaces = [][2]float64{{35, 55}, {25, 40}, {15, 25}}
+
+// CompareRow is a setup's figures in one variant at one pace, averaged over seeds.
+type CompareRow struct {
+	Pace, Variant, Setup string
+	Median, P90, Max     float64
+	// The macOS jobs' waits, and the share of them that ran on the Mac.
+	MacMedian, MacP90, MacMax, MacOnMac float64
+	// Per run: jobs past their runner's memory, killed (reruns included),
+	// failed for good, minutes the killed runs had run, seconds some host's
+	// jobs used more than its room.
+	Over, Killed, Failed, LostMin, HostOverSecs float64
+	// Room reserved by runners with no job, on average: cores, GiB.
+	IdleCPU, IdleMem float64
+	// SlowP90: the p90 of how much longer jobs ran than alone. DeskSecs:
+	// seconds the desktop's jobs used more cores than the desktop lends.
+	SlowP90, DeskSecs float64
+	// Jobs by host, per run, in Hosts' order.
+	PerHost []float64
+}
+
+// Compare runs each setup in each variant at the given paces over seeds 1..n.
+func Compare(setups []Setup, variants []Variant, paces [][2]float64, n int) []CompareRow {
+	var out []CompareRow
+	for _, every := range paces {
+		for _, v := range variants {
+			for _, st := range setups {
+				row := CompareRow{Pace: fmt.Sprintf("%g-%gs", every[0], every[1]), Variant: v.Name, Setup: st.Name, PerHost: make([]float64, len(Hosts))}
+				f := 1 / float64(n)
+				for seed := 1; seed <= n; seed++ {
+					sc := Film
+					sc.Seed, sc.Every = uint64(seed), every
+					v.Set(&sc)
+					jobs := Stream(sc)
+					x := st.Run(sc, jobs)
+					s := x.Summary
+					row.Median += s.MedianWait * f
+					row.P90 += s.P90Wait * f
+					row.Max += s.MaxWait * f
+					row.Over += float64(s.OverRunner) * f
+					row.Killed += float64(s.Killed) * f
+					row.Failed += float64(s.Failed) * f
+					row.LostMin += s.LostSecs / 60 * f
+					row.HostOverSecs += s.HostOverSecs * f
+					row.IdleCPU += x.Idle.HeldCPU * f
+					row.IdleMem += x.Idle.HeldMem * f
+					row.SlowP90 += s.P90Slowdown * f
+					row.DeskSecs += deskOver(x) * f
+					var mac []float64
+					for i, j := range jobs {
+						if classOf(kindOf(j.Kind).Class).OS == "macos" {
+							mac = append(mac, x.Waits[i])
+						}
+					}
+					row.MacMedian += quantile(mac, 0.5) * f
+					row.MacP90 += quantile(mac, 0.9) * f
+					row.MacMax += slices.Max(mac) * f
+					on := where(x)
+					var macs, onMac float64
+					for _, j := range jobs {
+						h := on[j.ID]
+						row.PerHost[slices.IndexFunc(Hosts, func(x Host) bool { return x.Name == h })] += f
+						if classOf(kindOf(j.Kind).Class).OS == "macos" {
+							macs++
+							if h == "mac-mini" {
+								onMac++
+							}
+						}
+					}
+					row.MacOnMac += onMac / macs * f
+				}
+				out = append(out, row)
+			}
+		}
+	}
+	return out
+}
+
+// deskOver is how long the jobs on a desktop used more cores than it lends.
+func deskOver(x Result) float64 {
+	var secs float64
+	for _, fr := range x.Frames {
+		for _, h := range Hosts {
+			if h.Kind != "desktop" || h.BudgetCPUs == 0 {
+				continue
+			}
+			var c float64
+			for _, r := range fr.host(h.Name).Jobs {
+				c += r.CPU
+			}
+			if c > h.BudgetCPUs+1e-9 {
+				secs += Tick
+				break
+			}
+		}
+	}
+	return secs
+}
+
+// where is the host each job (by ID) ran on, the last time it ran.
+func where(x Result) map[int]string {
+	on := map[int]string{}
+	for _, fr := range x.Frames {
+		for _, h := range fr.Hosts {
+			for _, r := range h.Jobs {
+				if r.ID != 0 {
+					on[r.ID] = h.Name
+				}
+			}
+		}
+	}
+	return on
+}
+
+// CompareVariants: runners and pods coming up in 8s, and as native runners
+// did on real hosts with jobs that need others.
+var CompareVariants = []Variant{Variants[0], Variants[2]}
+
+// CompareTable is Compare of Compared at ComparePaces in CompareVariants, seeds 1-10.
+func CompareTable() string {
+	return compareTable(Compare(Compared, CompareVariants, ComparePaces, 10))
+}
+
+func compareTable(rows []CompareRow) string {
+	var b strings.Builder
+	w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', tabwriter.AlignRight)
+	var hosts []string
+	for _, h := range Hosts {
+		hosts = append(hosts, h.Name)
+	}
+	fmt.Fprintf(w, "pushes every\trunners come up\tsetup\tmedian wait\tp90\tmax\tmac jobs: median\tp90\tmax\ton the mac\tpast runner's memory\tkilled\tfailed\tlost min\tsecs over a host\tp90 slowdown\tsecs over desktop's cpu\tidle cpu held\tidle mem held\tjobs on %s\t\n", strings.Join(hosts, "/"))
+	for _, r := range rows {
+		var per []string
+		for _, n := range r.PerHost {
+			per = append(per, fmt.Sprintf("%.0f", n))
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%.0f%%\t%.1f\t%.1f\t%.1f\t%.1f\t%.0f\t%.2f\t%.0f\t%.1f\t%.1fG\t%s\t\n", r.Pace, r.Variant, r.Setup, mmss(r.Median), mmss(r.P90), mmss(r.Max),
+			mmss(r.MacMedian), mmss(r.MacP90), mmss(r.MacMax), 100*r.MacOnMac, r.Over, r.Killed, r.Failed, r.LostMin, r.HostOverSecs, r.SlowP90, r.DeskSecs, r.IdleCPU, r.IdleMem, strings.Join(per, "/"))
+	}
+	w.Flush()
+	var sysCPU, sysMem float64
+	a := ARC{}
+	for _, h := range Hosts {
+		c, m := a.sys(h)
+		sysCPU, sysMem = sysCPU+c, sysMem+m
+	}
+	fmt.Fprintf(&b, "(seeds 1-10, figures per run; idle held: the room runners with no job reserve, a default runner's slot, a scheduled pod's requests, a pumasi runner's estimate; arc also gives k3s and its own pods %.2fcpu/%.2fG on the Linux nodes, all the time)\n", sysCPU, sysMem)
+	return b.String()
+}
