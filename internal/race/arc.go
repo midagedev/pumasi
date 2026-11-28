@@ -237,6 +237,7 @@ func RunARC(a ARC, sc Scenario, jobs []Job) Result {
 				if a.Limit && r.mem > p.mem+1e-9 {
 					res.Summary.Killed++
 					res.Summary.LostSecs += t - r.started
+					res.Kills = append(res.Kills, Kill{T: t, ID: jobs[r.job].ID, Host: p.host, Ran: t - r.started, Final: tries[r.job] >= 1})
 					if tries[r.job]++; tries[r.job] < 2 {
 						again = append(again, r.job)
 					} else {
