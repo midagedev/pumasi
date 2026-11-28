@@ -104,6 +104,12 @@ type ARC struct {
 	NoSys bool
 	// Out: Linux hosts left out of the cluster (they run nothing).
 	Out []string
+	// DeskCPU: the desktop's allocatable cores are this share of its room
+	// (0 = all of it), as a kubelet's system-reserved would set them.
+	// DeskLast: the desktop is tainted PreferNoSchedule, so a pod goes there
+	// only when no other node fits it.
+	DeskCPU  float64
+	DeskLast bool
 	// Mac: the default runners of the macOS jobs.
 	Mac []Slot
 }
@@ -155,6 +161,9 @@ func (a ARC) sys(h Host) (cpu, mem float64) {
 func (a ARC) Alloc(h Host) (cpu, mem float64) {
 	rc, rm := h.Room()
 	sc, sm := a.sys(h)
+	if a.DeskCPU > 0 && h.Kind == "desktop" {
+		rc *= a.DeskCPU
+	}
 	return rc - sc, float64(rm)/gb - sm
 }
 
@@ -305,7 +314,7 @@ func RunARC(a ARC, sc Scenario, jobs []Job) Result {
 			if p.host != "" || t < p.exists {
 				continue
 			}
-			best, bestScore := "", -1.0
+			best, bestScore := "", math.Inf(-1)
 			for _, h := range Hosts {
 				if !classOf(p.class).on(h) || slices.Contains(a.Out, h.Name) {
 					continue
@@ -315,7 +324,11 @@ func RunARC(a ARC, sc Scenario, jobs []Job) Result {
 				if fc < -1e-9 || fm < -1e-9 {
 					continue
 				}
-				if score := (fc/ac + fm/am) / 2; score > bestScore {
+				score := (fc/ac + fm/am) / 2
+				if a.DeskLast && h.Kind == "desktop" {
+					score -= 10 // below any node without the taint
+				}
+				if score > bestScore {
 					best, bestScore = h.Name, score
 				}
 			}

@@ -177,7 +177,7 @@ func TestDriftAfterTheFixedRunnersWereSized(t *testing.T) {
 		sc := Film
 		sc.Seed, sc.Drift = seed, Drifts[0] // jobs grow
 		rs := DriftRun(sc)
-		perClass, refit, pumasi := rs[0], rs[3], rs[4]
+		perClass, refit, pumasi := Named(rs, "fixed-per-class"), Named(rs, "fixed-per-class, sized again"), Named(rs, "pumasi")
 		if perClass.Summary.OverRunner == 0 || perClass.Summary.HostOverSecs == 0 {
 			t.Fatalf("seed %d, grown jobs on runners sized before: %+v", seed, perClass.Summary)
 		}
@@ -186,8 +186,8 @@ func TestDriftAfterTheFixedRunnersWereSized(t *testing.T) {
 		}
 		sc.Drift = Drifts[1] // heavy jobs every push
 		rs = DriftRun(sc)
-		if rs[4].Summary.MaxWait >= rs[0].Summary.MaxWait {
-			t.Fatalf("seed %d, heavy jobs: pumasi waits up to %gs, per-class sized before %gs", seed, rs[4].Summary.MaxWait, rs[0].Summary.MaxWait)
+		if p, f := Named(rs, "pumasi").Summary.MaxWait, Named(rs, "fixed-per-class").Summary.MaxWait; p >= f {
+			t.Fatalf("seed %d, heavy jobs: pumasi waits up to %gs, per-class sized before %gs", seed, p, f)
 		}
 	}
 }
@@ -407,7 +407,7 @@ func TestARCKillsAtTheLimit(t *testing.T) {
 		sc := Film
 		sc.Seed, sc.Drift = seed, Drifts[0]
 		rs := DriftRun(sc)
-		arc, nolimit := rs[5].Summary, rs[6].Summary
+		arc, nolimit := Named(rs, "arc").Summary, Named(rs, "arc-nolimit").Summary
 		if arc.Killed == 0 || arc.LostSecs == 0 || arc.HostOverSecs != 0 || nolimit.Killed != 0 || nolimit.HostOverSecs == 0 {
 			t.Fatalf("seed %d: limit %+v, no limit %+v", seed, arc, nolimit)
 		}
@@ -450,5 +450,36 @@ func TestFilmCompare(t *testing.T) {
 	}
 	if g, p := runs["grow30/arc-nolimit"], runs["grow30/pumasi"]; g.HostOverSecs == 0 || p.HostOverSecs != 0 || p.Killed != 0 {
 		t.Fatalf("no limit %+v, pumasi %+v", g, p)
+	}
+}
+
+// The desktop held to its cpu budget is over it for less time than ARC as
+// tuned, and the desktop used last runs fewer jobs than either.
+func TestARCDeskVariants(t *testing.T) {
+	on := func(x Result) (n int) {
+		for _, h := range where(x) {
+			if h == "wsl-desktop" {
+				n++
+			}
+		}
+		return n
+	}
+	var a, b float64
+	var nt, nl int
+	for seed := uint64(1); seed <= 5; seed++ {
+		sc := Film
+		sc.Seed, sc.Every = seed, [2]float64{15, 25}
+		jobs := Stream(sc)
+		tuned := RunARC(ARCTuned(jobs), sc, jobs)
+		a += budgetOver(tuned, "wsl-desktop")
+		b += budgetOver(RunARC(ARCDeskBudget(jobs), sc, jobs), "wsl-desktop")
+		nt += on(tuned)
+		nl += on(RunARC(ARCDeskLast(jobs), sc, jobs))
+	}
+	if a == 0 || b >= a {
+		t.Fatalf("secs over the desktop's cpu: tuned %g, held to its budget %g", a, b)
+	}
+	if nl >= nt {
+		t.Fatalf("jobs on the desktop: tainted %d, as tuned %d", nl, nt)
 	}
 }

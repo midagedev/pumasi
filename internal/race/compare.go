@@ -101,6 +101,25 @@ func ARCNoDesktop(jobs []Job) ARC {
 	return a
 }
 
+// ARCDeskBudget holds the desktop's pods to its cpu budget in real use: its
+// allocatable cores are its room / cpuOvercommit, since pods request their
+// average cores / cpuOvercommit (an operator's system-reserved).
+func ARCDeskBudget(jobs []Job) ARC {
+	a := ARCTuned(jobs)
+	a.Name, a.DeskCPU = "arc-deskbudget", 1/1.5
+	a.Setup += "; the desktop's allocatable cores its room / 1.5, so that its pods' use stays in its budget"
+	return a
+}
+
+// ARCDeskLast taints the desktop PreferNoSchedule: a pod goes there only when
+// no server fits it, as pumasi uses a desktop last.
+func ARCDeskLast(jobs []Job) ARC {
+	a := ARCTuned(jobs)
+	a.Name, a.DeskLast = "arc-desklast", true
+	a.Setup += "; the desktop tainted PreferNoSchedule"
+	return a
+}
+
 // ARCNoSys charges nothing for k3s and ARC's own pods.
 func ARCNoSys(jobs []Job) ARC {
 	a := ARCTuned(jobs)
@@ -168,6 +187,8 @@ var Compared = []Setup{
 	arcSetup("arc-packed", ARCPacked),
 	arcSetup("arc-nosys", ARCNoSys),
 	arcSetup("arc-nodesktop", ARCNoDesktop),
+	arcSetup("arc-deskbudget", ARCDeskBudget),
+	arcSetup("arc-desklast", ARCDeskLast),
 	{"pumasi-nowarm", func(sc Scenario, jobs []Job) Result { sc.Warm, sc.Ahead = 0, true; return RunPumasi(sc, jobs) }},
 	{"pumasi", func(sc Scenario, jobs []Job) Result { sc.Ahead = true; return RunPumasi(sc, jobs) }},
 }
@@ -188,9 +209,10 @@ type CompareRow struct {
 	// Room reserved by runners with no job, on average: cores, GiB, and
 	// GiB on the Linux hosts.
 	IdleCPU, IdleMem, IdleLinux float64
-	// SlowP90: the p90 of how much longer jobs ran than alone. DeskSecs:
-	// seconds the desktop's jobs used more cores than the desktop lends.
-	SlowP90, DeskSecs float64
+	// SlowP90: the p90 of how much longer jobs ran than alone. DeskSecs,
+	// MacSecs: seconds the desktop's, the Mac's jobs used more cores than
+	// the host lends (its cpu budget).
+	SlowP90, DeskSecs, MacSecs float64
 	// Jobs by host, per run, in Hosts' order.
 	PerHost []float64
 }
@@ -222,7 +244,8 @@ func Compare(setups []Setup, variants []Variant, paces [][2]float64, n int) []Co
 					row.IdleMem += x.Idle.HeldMem * f
 					row.IdleLinux += idleLinux(x) * f
 					row.SlowP90 += s.P90Slowdown * f
-					row.DeskSecs += deskOver(x) * f
+					row.DeskSecs += budgetOver(x, "wsl-desktop") * f
+					row.MacSecs += budgetOver(x, "mac-mini") * f
 					var mac []float64
 					for i, j := range jobs {
 						if classOf(kindOf(j.Kind).Class).OS == "macos" {
@@ -276,22 +299,18 @@ func idleLinux(x Result) float64 {
 	return mem / float64(len(x.Frames))
 }
 
-// deskOver is how long the jobs on a desktop used more cores than it lends.
-func deskOver(x Result) float64 {
+// budgetOver is how long the jobs on host used more cores than its cpu
+// budget, in all.
+func budgetOver(x Result, host string) float64 {
+	h := Hosts[slices.IndexFunc(Hosts, func(h Host) bool { return h.Name == host })]
 	var secs float64
 	for _, fr := range x.Frames {
-		for _, h := range Hosts {
-			if h.Kind != "desktop" || h.BudgetCPUs == 0 {
-				continue
-			}
-			var c float64
-			for _, r := range fr.host(h.Name).Jobs {
-				c += r.CPU
-			}
-			if c > h.BudgetCPUs+1e-9 {
-				secs += Tick
-				break
-			}
+		var c float64
+		for _, r := range fr.host(h.Name).Jobs {
+			c += r.CPU
+		}
+		if h.BudgetCPUs > 0 && c > h.BudgetCPUs+1e-9 {
+			secs += Tick
 		}
 	}
 	return secs
@@ -328,14 +347,14 @@ func compareTable(rows []CompareRow) string {
 	for _, h := range Hosts {
 		hosts = append(hosts, h.Name)
 	}
-	fmt.Fprintf(w, "pushes every\trunners come up\tsetup\tmedian wait\tp90\tmax\tmac jobs: median\tp90\tmax\ton the mac\tpast runner's memory\tkilled\tfailed\tlost min\tsecs over a host\tp90 slowdown\tsecs over desktop's cpu\tidle cpu held\tidle mem held\ton linux\tjobs on %s\t\n", strings.Join(hosts, "/"))
+	fmt.Fprintf(w, "pushes every\trunners come up\tsetup\tmedian wait\tp90\tmax\tmac jobs: median\tp90\tmax\ton the mac\tpast runner's memory\tkilled\tfailed\tlost min\tsecs over a host\tp90 slowdown\tsecs over desktop's cpu\tover mac's cpu\tidle cpu held\tidle mem held\ton linux\tjobs on %s\t\n", strings.Join(hosts, "/"))
 	for _, r := range rows {
 		var per []string
 		for _, n := range r.PerHost {
 			per = append(per, fmt.Sprintf("%.0f", n))
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%.0f%%\t%.1f\t%.1f\t%.1f\t%.1f\t%.0f\t%.2f\t%.0f\t%.1f\t%.1fG\t%.1fG\t%s\t\n", r.Pace, r.Variant, r.Setup, mmss(r.Median), mmss(r.P90), mmss(r.Max),
-			mmss(r.MacMedian), mmss(r.MacP90), mmss(r.MacMax), 100*r.MacOnMac, r.Over, r.Killed, r.Failed, r.LostMin, r.HostOverSecs, r.SlowP90, r.DeskSecs, r.IdleCPU, r.IdleMem, r.IdleLinux, strings.Join(per, "/"))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%.0f%%\t%.1f\t%.1f\t%.1f\t%.1f\t%.0f\t%.2f\t%.0f\t%.0f\t%.1f\t%.1fG\t%.1fG\t%s\t\n", r.Pace, r.Variant, r.Setup, mmss(r.Median), mmss(r.P90), mmss(r.Max),
+			mmss(r.MacMedian), mmss(r.MacP90), mmss(r.MacMax), 100*r.MacOnMac, r.Over, r.Killed, r.Failed, r.LostMin, r.HostOverSecs, r.SlowP90, r.DeskSecs, r.MacSecs, r.IdleCPU, r.IdleMem, r.IdleLinux, strings.Join(per, "/"))
 	}
 	w.Flush()
 	var sysCPU, sysMem float64
@@ -388,7 +407,7 @@ func FilmCompare() FilmComparison {
 	grow := Film
 	grow.Drift = Drifts[0]
 	rs := DriftRun(grow)
-	g := FilmScene{Key: "grow30", Name: grow.Drift.Name, Scenario: grow, Jobs: Stream(grow), Runs: []Result{rs[0], rs[5], rs[6], rs[4]}}
+	g := FilmScene{Key: "grow30", Name: grow.Drift.Name, Scenario: grow, Jobs: Stream(grow), Runs: []Result{Named(rs, "fixed-per-class"), Named(rs, "arc"), Named(rs, "arc-nolimit"), Named(rs, "pumasi")}}
 	out.Scenes = append(out.Scenes, steady, g)
 	return out
 }
