@@ -441,6 +441,19 @@ type Result struct {
 	Told []Told `json:"told,omitempty"`
 	// Idle: pumasi only, what runners without a job cost.
 	Idle Idle `json:"idle,omitempty"`
+	// Kills: ARC with memory limits only, each pod the limit killed.
+	Kills []Kill `json:"kills,omitempty"`
+}
+
+// Kill is a job its memory limit killed: when, on which host, how long it
+// had run, and whether that was its last try (Final: the job failed rather
+// than ran again).
+type Kill struct {
+	T     float64 `json:"t"`
+	ID    int     `json:"id"`
+	Host  string  `json:"host"`
+	Ran   float64 `json:"ran"`
+	Final bool    `json:"final,omitempty"`
 }
 
 // Idle is what pumasi's runners without a job cost: those coming up, those

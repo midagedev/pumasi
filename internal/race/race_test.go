@@ -2,6 +2,7 @@ package race
 
 import (
 	"encoding/json"
+	"math"
 	"slices"
 	"testing"
 )
@@ -434,6 +435,19 @@ func TestFilmCompare(t *testing.T) {
 				t.Fatalf("%s/%s: done %d of %d", s.Key, x.Name, last.Done, len(s.Jobs))
 			}
 			runs[s.Key+"/"+x.Name] = x.Summary
+			// Each kill it counts is kept: a job's last try for each job
+			// that failed, and the time the killed runs had run.
+			final, ran := 0, 0.0
+			for _, k := range x.Kills {
+				if k.Final {
+					final++
+				}
+				ran += k.Ran
+			}
+			if len(x.Kills) != x.Summary.Killed || final != x.Summary.Failed || math.Abs(ran-x.Summary.LostSecs) > 1e-6 {
+				t.Errorf("%s/%s: %d kills (%d final, %.1fs), killed %d failed %d lost %.1fs", s.Key, x.Name,
+					len(x.Kills), final, ran, x.Summary.Killed, x.Summary.Failed, x.Summary.LostSecs)
+			}
 		}
 	}
 	want := []string{"steady/fixed-one", "steady/arc", "steady/pumasi", "grow30/fixed-per-class", "grow30/arc", "grow30/arc-nolimit", "grow30/pumasi"}
