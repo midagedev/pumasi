@@ -70,3 +70,18 @@ func TestClosedHostIsTheStopReason(t *testing.T) {
 		t.Fatalf("open host: stops %+v", p.Stop)
 	}
 }
+
+// warmMin runners, which never give way to other jobs, ride out a spike as
+// the others do, and leave as they do once it lasts.
+func TestPressureSpikeKeepsWarmMin(t *testing.T) {
+	r := idle("w1", "linux-s", "server1", time.Minute, 1, gb)
+	s := graceSnap(pressedServer(10*time.Second), nil, []Runner{r})
+	s.Classes[0].WarmMin = 1
+	if p := Decide(s); len(p.Stop) != 0 {
+		t.Fatalf("a 10s spike stopped a warmMin runner: %+v", p.Stop)
+	}
+	s.Hosts[0].PressedFor = 40 * time.Second
+	if p := Decide(s); len(p.Stop) != 1 || !strings.Contains(p.Stop[0].Reason, "disk pressure 52") {
+		t.Fatalf("40s of pressure: stops %+v", p.Stop)
+	}
+}
