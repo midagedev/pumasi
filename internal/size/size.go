@@ -176,6 +176,21 @@ func Charge(est Estimate, cpuNow float64, memNow int64, watched bool) (cpus floa
 	return math.Max(est.CPUs, cpuNow), max(hold, memNow)
 }
 
+// MeasuredCPUs is the cpu a runner sized est holds where only measured
+// cores count against a cpu budget (see decide.MeasuredCores): est's cores
+// without the margin, or its use now when that is more than est itself. 0
+// = est was learned from no run of the job (a first estimate, a borrowed or
+// a blind one): nothing measured to count, and est holds as it is.
+func MeasuredCPUs(est Estimate, cpuNow float64) float64 {
+	switch {
+	case est.Runs == 0:
+		return 0
+	case cpuNow > est.CPUs:
+		return cpuNow
+	}
+	return est.CPUs / Margin
+}
+
 // Source says where the estimate comes from, for the reason of a start.
 func (e Estimate) Source() string {
 	s := e.source()
