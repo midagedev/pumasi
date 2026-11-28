@@ -320,6 +320,8 @@ func Decide(s Snapshot) Plan {
 		}
 	}
 
+	home := homes(s)
+
 	// 2. Demand not covered by a runner that is starting or idle: the newest jobs of each class.
 	open := Line(s.Demand, covering, s.HeadStart)
 
@@ -411,6 +413,7 @@ func Decide(s Snapshot) Plan {
 			return cpu, mem, hold, capped, ok
 		}
 		best, bestSlots := "", -1.0
+		bestPin, bestEats := 0, false
 		var bestYield []Runner
 		var bestCPU, bestMem, bestHold float64
 		capped := false
@@ -485,14 +488,41 @@ func Decide(s Snapshot) Plan {
 			if hCapped {
 				slots = hMem + hCPU // it runs alone wherever it goes: the most room first
 			}
+			// Room the next job of a class that has no other home needs, taken
+			// by a job that could go elsewhere: the host comes after every other.
+			pin, eats := 0, false
+			for _, o := range s.Classes {
+				if o.Name == c.Name || len(home[o.Name]) != 1 || home[o.Name][0] != hn {
+					continue
+				}
+				pin++
+				oc, om := o.CPUs, float64(o.MemBytes)
+				if o.NextCPUs > 0 && o.NextMem > 0 {
+					oc, om = o.NextCPUs, float64(o.NextMem)
+				}
+				if freeCPU-hCPU+1e-9 < oc || freeMem-hMem < om {
+					eats = true
+				}
+			}
 			// A host where nothing has to give way first.
 			switch {
 			case best != "" && yield != nil && bestYield == nil:
 				continue
-			case best == "" || yield == nil && bestYield != nil || better(h, slots, hosts[best], bestSlots):
-				best, bestSlots, bestYield = hn, slots, yield
-				bestCPU, bestMem, bestHold, capped = hCPU, hMem, hHold, hCapped
+			case best == "" || yield == nil && bestYield != nil:
+			case eats != bestEats:
+				if eats {
+					continue
+				}
+			case (h.Kind == "server") == (hosts[best].Kind == "server") && (pin > 0) != (bestPin > 0):
+				if pin > 0 {
+					continue
+				}
+			case !better(h, slots, hosts[best], bestSlots):
+				continue
 			}
+			best, bestSlots, bestYield = hn, slots, yield
+			bestCPU, bestMem, bestHold, capped = hCPU, hMem, hHold, hCapped
+			bestPin, bestEats = pin, eats
 		}
 		if best == "" {
 			if len(why) == 0 && lacking != "" {
@@ -950,6 +980,24 @@ func Free(h Host, cpus, held float64) (cpu, mem float64) {
 		mem = math.Min(mem, float64(h.BudgetMem)-a[1])
 	}
 	return math.Max(cpu, 0), math.Max(mem, 0)
+}
+
+// homes is, for each class, the hosts that could ever take it (its hosts:,
+// its OS), whatever their state now.
+func homes(s Snapshot) map[string][]string {
+	out := map[string][]string{}
+	for _, c := range s.Classes {
+		for _, h := range s.Hosts {
+			if len(c.Hosts) > 0 && !slices.Contains(c.Hosts, h.Name) {
+				continue
+			}
+			if h.OS != "" && osOf(h.OS) != osOf(c.OS) {
+				continue
+			}
+			out[c.Name] = append(out[c.Name], h.Name)
+		}
+	}
+	return out
 }
 
 // better ranks servers before desktops, then more free slots, then name (callers iterate by name).
