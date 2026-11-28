@@ -53,3 +53,20 @@ func TestPersonAtDesktopNeedsNoGrace(t *testing.T) {
 		t.Fatalf("stops %+v", p.Stop)
 	}
 }
+
+// A runner of a warm class on a host closed by pressure is not kept warm; it
+// ends past the idle timeout, and the reason is the host, not the wait.
+func TestClosedHostIsTheStopReason(t *testing.T) {
+	d := demand("linux-s", 1) // GitHub holds a job for it: not spare
+	r := idle("w1", "linux-s", "server1", 6*time.Minute, 1, gb)
+	p := Decide(graceSnap(pressedServer(5*time.Minute), d, []Runner{r}))
+	if len(p.Stop) != 1 || !strings.HasPrefix(p.Stop[0].Reason, "host closed: server1 disk pressure 52") {
+		t.Fatalf("stops %+v", p.Stop)
+	}
+	// An open host: the plain idle timeout, as before, for a runner the warm count leaves out.
+	s := graceSnap(server(), d, []Runner{r})
+	s.Classes[0].Warm = 0
+	if p := Decide(s); len(p.Stop) != 1 || !strings.HasPrefix(p.Stop[0].Reason, "idle timeout: no job") {
+		t.Fatalf("open host: stops %+v", p.Stop)
+	}
+}

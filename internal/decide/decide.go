@@ -907,6 +907,11 @@ func stopRule(s Snapshot, h Host, c Class, r Runner, warm bool) (Stop, bool) {
 	case r.State == "starting" && r.ListeningAt.IsZero() && s.ProvisionTimeout > 0 && s.Now.Sub(r.CreatedAt) > s.ProvisionTimeout:
 		return stop("failed", "%s: not listening %s after start", ProvisionTimeout, s.ProvisionTimeout)
 	case r.State != "busy" && !r.ListeningAt.IsZero() && s.IdleTimeout > 0 && s.Now.Sub(r.ListeningAt) > s.IdleTimeout && !warm:
+		// A runner of a warm class is kept unless its host stopped taking the class:
+		// that is why it goes, not the wait.
+		if ok, why := keeps(s, c, h); c.up() > 0 && !ok && why != "" {
+			return stop("failed", "host closed: %s; not kept warm there (no job %s after listening)", why, s.IdleTimeout)
+		}
 		return stop("failed", "idle timeout: no job %s after listening", s.IdleTimeout)
 	}
 	return Stop{}, false
