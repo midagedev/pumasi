@@ -347,3 +347,48 @@ func compareTable(rows []CompareRow) string {
 	fmt.Fprintf(&b, "(seeds 1-10, figures per run; idle held: the room runners with no job reserve, a default runner's slot, a scheduled pod's requests, a pumasi runner's estimate; arc also gives k3s and its own pods %.2fcpu/%.2fG on the Linux nodes, all the time)\n", sysCPU, sysMem)
 	return b.String()
 }
+
+// FilmScene is one scenario of FilmCompare: a key, the scenario, its jobs,
+// and each setup's run (Result.Name is the setup).
+type FilmScene struct {
+	Key      string   `json:"key"` // "steady", "grow30"
+	Name     string   `json:"name"`
+	Scenario Scenario `json:"scenario"`
+	Jobs     []Job    `json:"jobs"`
+	Runs     []Result `json:"runs"`
+}
+
+// FilmComparison is what the film's comparison shows, frame by frame.
+type FilmComparison struct {
+	Hosts  []HostRoom  `json:"hosts"`
+	Scenes []FilmScene `json:"scenes"`
+}
+
+// FilmCompare runs the film's scenario (race.Film) on one default runner per
+// machine, ARC as tuned and pumasi as configured (warm and ahead on), and
+// the same with every job 30% bigger (Drifts[0]) on the setups sized
+// before the change: per-class, ARC with limit = request and with no
+// limit, and pumasi, as DriftRun runs them.
+func FilmCompare() FilmComparison {
+	var out FilmComparison
+	for _, h := range Hosts {
+		c, m := h.Room()
+		out.Hosts = append(out.Hosts, HostRoom{Name: h.Name, OS: h.OS, CPU: c, Mem: round2(float64(m) / gb)})
+	}
+	sc := Film
+	jobs := Stream(sc)
+	steady := FilmScene{Key: "steady", Name: "none", Scenario: sc, Jobs: jobs}
+	for _, st := range Compared {
+		if st.Name == "fixed-one" || st.Name == "arc" || st.Name == "pumasi" {
+			x := st.Run(sc, jobs)
+			x.Name = st.Name
+			steady.Runs = append(steady.Runs, x)
+		}
+	}
+	grow := Film
+	grow.Drift = Drifts[0]
+	rs := DriftRun(grow)
+	g := FilmScene{Key: "grow30", Name: grow.Drift.Name, Scenario: grow, Jobs: Stream(grow), Runs: []Result{rs[0], rs[5], rs[6], rs[4]}}
+	out.Scenes = append(out.Scenes, steady, g)
+	return out
+}

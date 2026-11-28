@@ -413,3 +413,42 @@ func TestARCKillsAtTheLimit(t *testing.T) {
 		}
 	}
 }
+
+// The comparison the film shows is the same every time, and its runs are
+// the ones the tables print: every job done, ARC with a limit killing grown
+// jobs, without one going over a host's memory, and pumasi doing neither.
+func TestFilmCompare(t *testing.T) {
+	a, _ := json.Marshal(FilmCompare())
+	b, _ := json.Marshal(FilmCompare())
+	if string(a) != string(b) {
+		t.Fatal("two runs of the comparison differ")
+	}
+	fc := FilmCompare()
+	var keys []string
+	runs := map[string]Summary{}
+	for _, s := range fc.Scenes {
+		keys = append(keys, s.Key)
+		for _, x := range s.Runs {
+			last := x.Frames[len(x.Frames)-1]
+			if last.Done != len(s.Jobs) || len(x.Waits) != len(s.Jobs) {
+				t.Fatalf("%s/%s: done %d of %d", s.Key, x.Name, last.Done, len(s.Jobs))
+			}
+			runs[s.Key+"/"+x.Name] = x.Summary
+		}
+	}
+	want := []string{"steady/fixed-one", "steady/arc", "steady/pumasi", "grow30/fixed-per-class", "grow30/arc", "grow30/arc-nolimit", "grow30/pumasi"}
+	if !slices.Equal(keys, []string{"steady", "grow30"}) || len(runs) != len(want) {
+		t.Fatalf("scenes %v, runs %v", keys, runs)
+	}
+	for _, k := range want {
+		if _, ok := runs[k]; !ok {
+			t.Fatalf("no run %s", k)
+		}
+	}
+	if g := runs["grow30/arc"]; g.Killed == 0 || g.Failed == 0 {
+		t.Fatalf("grown jobs under limit = request: %+v", g)
+	}
+	if g, p := runs["grow30/arc-nolimit"], runs["grow30/pumasi"]; g.HostOverSecs == 0 || p.HostOverSecs != 0 || p.Killed != 0 {
+		t.Fatalf("no limit %+v, pumasi %+v", g, p)
+	}
+}
