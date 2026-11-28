@@ -129,6 +129,21 @@ Ctrl-C stops only the controller. Running jobs finish on their hosts, and the ne
 <img src="docs/img/dashboard-phone.webp" width="22%" alt="The dashboard on a phone">
 </p>
 
+## Compared with
+
+The two other ways teams run self-hosted runners, side by side with pumasi in a simulation of four hosts (a Linux server, a Mac, a WSL desktop and a spare Linux box) running the same stream of jobs. How each was modelled, every assumption and its source, and where pumasi loses are in [design](docs/design.md#against-default-runners-and-k3s-with-arc).
+
+| | Default runners | k3s + Actions Runner Controller | pumasi |
+|---|---|---|---|
+| What you install | `actions/runner` as a service, once per runner, on each machine | k3s on each Linux host, then ARC's controller and one runner scale set per label (Helm) | one binary: `pumasi up` on one machine, `pumasi agent` on each host (from `pumasi invite`) |
+| Which OSes | Linux, macOS, Windows | Linux nodes. A Mac stays on default runners beside the cluster | Linux (container or native), macOS, Windows |
+| How sizes are set | how many runners each machine has, by hand | each scale set's pod `resources.requests`, by hand | learned from each job's last runs |
+| When jobs grow | runners take them anyway; with jobs 30% bigger, hand-tuned runners went over a host's memory for 83 s a run | memory limit = request: 40 of 124 jobs failed a run, killed at the limit. No limit: hosts over their memory for 165 s a run | placed bigger next time: nothing killed, no host over its memory, but the longest wait was 6:00 |
+| A desktop someone uses | takes jobs anyway | the scheduler does not know; someone cordons the node | no new runner while there was input in the last 15 minutes |
+| Wait median / p90 / max, pushes every 35–55 s | one runner per machine 19:44 / 39:15 / 44:25; sized to the largest job 0:31 / 1:20 / 1:47; tuned per label with the jobs known in advance 0:01 / 0:02 / 1:42 | 0:09 / 0:10 / 0:16, requests set to the largest jobs exactly | 0:01 / 0:09 / 0:21 |
+
+With requests set exactly to the largest jobs, ARC's longest waits were shorter than pumasi's in 5 of 6 flows. pumasi's median was shorter in all 6, because runners kept warm are up when the job comes. Requests with a 20% margin, or cpu requested at peak, lost ARC that edge (max 2:58 and 4:07 against pumasi's 1:18 with pushes every 25–40 s). The Mac's jobs started sooner on default runners (0:00 median) than on pumasi (0:08). `go run ./internal/race/cmd` prints every table.
+
 ## How it works
 
 One binary plays both roles. `pumasi up` is the controller. It keeps one GitHub runner scale set per class, a ledger of runners and measured job sizes (SQLite), and decides placement every round. Every host runs `pumasi agent`, which dials the controller over TLS pinned to the controller's key. Hosts open no ports. The agent reports what the machine has free and runs the runners it is told to. The design and the reasons behind it, set against what the scale set API allows, are in [docs/design.md](docs/design.md).
