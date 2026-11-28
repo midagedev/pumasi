@@ -160,7 +160,7 @@ func Forecast(s Snapshot, busy map[string]Busy, runs map[string]time.Duration, p
 			}
 			out[st.Job] = e
 			take(st.Job, name, up)
-			cur.Runners = append(cur.Runners, Runner{Name: name, Class: st.Class, Host: st.Host, CPUs: st.CPUs, MemBytes: st.MemBytes,
+			cur.Runners = append(cur.Runners, Runner{Name: name, Class: st.Class, Host: st.Host, CPUs: st.CPUs, MemBytes: st.MemBytes, MeasuredCPUs: st.MeasuredCPUs,
 				State: "busy", JobKnown: true, Working: true, Container: "running", CreatedAt: cur.Now, ListeningAt: up, JobStartedAt: up})
 		}
 		// The next end.
@@ -197,7 +197,7 @@ func Forecast(s Snapshot, busy map[string]Busy, runs map[string]time.Duration, p
 		// A job that ended took its load with it: the pressure it made eases.
 		for i := range cur.Hosts {
 			if h := &cur.Hosts[i]; eased[h.Name] {
-				h.PSICPU, h.PSIMem, h.PSIIO, h.Pressed = 0, 0, 0, nil
+				h.PSICPU, h.PSIMem, h.PSIIO, h.Pressed, h.PressedFor = 0, 0, 0, nil, 0
 			}
 		}
 	}

@@ -93,6 +93,9 @@ type Host struct {
 	// Pressed names what the host was over its threshold for at the last look
 	// ("cpu", "memory", "io"): it opens again only well under, see Over.
 	Pressed []string
+	// PressedFor: how long the host has been over a pressure threshold
+	// without a break (0 = not over, or only since this look).
+	PressedFor time.Duration
 	// Closed: why the host takes no new runners although it is up
 	// ("quarantined", "disk 4% free"). Empty = open.
 	Closed string
@@ -111,6 +114,10 @@ type Runner struct {
 	// use, or what it uses now when that is more (0 = the class's first estimate).
 	CPUs     float64
 	MemBytes int64
+	// MeasuredCPUs: the cpu it holds counting its job's measured cores, not
+	// the margin over them (0 = nothing measured: CPUs). Counted instead of
+	// CPUs where MeasuredCores.
+	MeasuredCPUs float64
 	// Ledger state: starting | idle | busy | done. Empty = not in the ledger (orphan).
 	State string
 	// JobKnown: GitHub's JobStarted message has named this runner's job. Until then
@@ -143,6 +150,10 @@ type Demand struct {
 	CPUs     float64
 	MemBytes int64
 	Sized    string
+	// MeasuredCPUs: the cores its runs used, without the margin CPUs has
+	// over them (0 = not measured). Counted instead of CPUs where
+	// MeasuredCores.
+	MeasuredCPUs float64
 	// Over: what it would need past its class's hard memory limit, at
 	// which it is held instead (size.Estimate.Over). Not used to place.
 	Over int64
@@ -199,14 +210,21 @@ type Snapshot struct {
 	ProvisionTimeout time.Duration
 	IdleTimeout      time.Duration
 	HostLostAfter    time.Duration
+	// PressureGrace: a pressure over its threshold stops new runners on a
+	// host at once, but runners already up without a job leave only once it
+	// has lasted this long (see keeps). 0 = at once.
+	PressureGrace time.Duration
 }
 
 type Start struct {
 	Class, Host, Reason string
-	// The job the runner is started for and the room taken for it.
-	Job      string
-	CPUs     float64
-	MemBytes int64
+	// The job the runner is started for and the room taken for it: CPUs its
+	// estimate's, and MeasuredCPUs the cores placement counted instead where
+	// MeasuredCores (0 = CPUs).
+	Job          string
+	CPUs         float64
+	MemBytes     int64
+	MeasuredCPUs float64
 }
 
 // Stop removes a runner. State is the ledger state to set ("" = keep).
@@ -265,6 +283,11 @@ func Decide(s Snapshot) Plan {
 
 	runners := slices.Clone(s.Runners)
 	sort.Slice(runners, func(i, j int) bool { return runners[i].Name < runners[j].Name })
+	for i, r := range runners {
+		if r.MeasuredCPUs > 0 && MeasuredCores(hosts[r.Host]) {
+			runners[i].CPUs = r.MeasuredCPUs
+		}
+	}
 
 	// 1. Runners to remove, and what the rest occupy.
 	alloc := map[string][2]float64{} // host -> cpus, mem
@@ -315,7 +338,7 @@ func Decide(s Snapshot) Plan {
 	}
 	for _, r := range sp.all() {
 		h, c := hosts[r.Host], classes[r.Class]
-		if ok, why := takes(s, c, h); c.up() > 0 && sp.n[r.Class] > 0 && !ok && why != "" && h.Up {
+		if ok, why := keeps(s, c, h); c.up() > 0 && sp.n[r.Class] > 0 && !ok && why != "" && h.Up {
 			drop(r, "spare runner leaves: "+why+"; it would take the class's next job there unasked")
 		}
 	}
@@ -403,7 +426,11 @@ func Decide(s Snapshot) Plan {
 		// runner on it, and runs there alone (see sizeOn).
 		ceil := ceiling(s, c)
 		on := func(h Host) (cpu, mem, hold float64, capped, ok bool) {
-			cpu, mem, capped, ok = sizeOn(h, needCPU, needMem, ceil)
+			fit := needCPU
+			if d.MeasuredCPUs > 0 && MeasuredCores(h) {
+				fit = math.Min(needCPU, d.MeasuredCPUs)
+			}
+			cpu, mem, capped, ok = sizeOn(h, fit, needMem, ceil)
 			hold = holdMem
 			if capped {
 				hold = mem
@@ -415,7 +442,8 @@ func Decide(s Snapshot) Plan {
 		var bestCPU, bestMem, bestHold float64
 		capped := false
 		var why, short []string
-		lacking := "" // a path no host that could otherwise take the class has
+		lacking := ""       // a path no host that could otherwise take the class has
+		measuredOn := false // some host counted the job's measured cores
 		for _, hn := range c.Hosts {
 			if _, ok := hosts[hn]; !ok {
 				why = append(why, hn+" has not joined")
@@ -439,6 +467,9 @@ func Decide(s Snapshot) Plan {
 				continue
 			}
 			hCPU, hMem, hHold, hCapped, lends := on(h)
+			if d.MeasuredCPUs > 0 && MeasuredCores(h) {
+				measuredOn = true
+			}
 			if !lends {
 				why = append(why, fmt.Sprintf("%s %.1fcpu/%s", hn, freeCPU, gib(freeMem)))
 				continue
@@ -510,6 +541,9 @@ func Decide(s Snapshot) Plan {
 				showCPU, showMem = math.Min(needCPU, ceil[0]), math.Min(needMem, ceil[1])
 				alone = "; " + tooBig(c, needCPU, needMem, ceil) + ": it runs alone on one once one is empty"
 			}
+			if measuredOn && alone == "" {
+				alone = fmt.Sprintf("; %.1f measured cores where only those count", d.MeasuredCPUs)
+			}
 			wait(fmt.Sprintf("no host with %.1fcpu/%s free (%s)%s", showCPU, gib(showMem), strings.Join(why, ", "), alone))
 			behind[c.Name] = true
 			for _, hn := range short {
@@ -554,10 +588,15 @@ func Decide(s Snapshot) Plan {
 		if cores, _ := Free(h, alloc[best][0]+bestCPU, 0); s.cpuShared(h) && cores <= 0 {
 			reason += fmt.Sprintf("; cores shared: runners hold %.1fcpu of %.1f there, cpu pressure %.0f", alloc[best][0]+bestCPU, h.CPUs-h.NonRunnerCPU, h.PSICPU)
 		}
+		startCPU, measured := bestCPU, 0.0
+		if full, _, _, _ := sizeOn(h, needCPU, needMem, ceil); full > bestCPU+1e-9 && d.MeasuredCPUs > 0 && MeasuredCores(h) {
+			startCPU, measured = full, bestCPU
+			reason += fmt.Sprintf("; its measured %.1f cores count, not %.1f with the margin: %s lends a cpu budget and shows no cpu pressure", bestCPU, full, best)
+		}
 		if d.Ranked != "" {
 			reason += "; " + d.Ranked
 		}
-		p.Start = append(p.Start, Start{Class: c.Name, Host: best, Reason: reason, Job: d.ID, CPUs: bestCPU, MemBytes: int64(bestMem)})
+		p.Start = append(p.Start, Start{Class: c.Name, Host: best, Reason: reason, Job: d.ID, CPUs: startCPU, MemBytes: int64(bestMem), MeasuredCPUs: measured})
 		p.Line = append(p.Line, lined(d, best, ""))
 		a := alloc[best]
 		alloc[best] = [2]float64{a[0] + bestCPU, a[1] + bestHold}
@@ -739,6 +778,19 @@ func takes(s Snapshot, c Class, h Host) (ok bool, reason string) {
 	return true, ""
 }
 
+// keeps reports whether runners of a class already up on h, without a job,
+// stay there: as takes, except that a pressure over its threshold counts only
+// once it has lasted PressureGrace. A spike of a few seconds (a compile, a
+// burst of disk writes) closes the host to new runners, but does not throw
+// away the warm ones that the next jobs would have found up. Closed (the
+// person at the desktop, a full disk, quarantine) still counts at once.
+func keeps(s Snapshot, c Class, h Host) (ok bool, reason string) {
+	if h.Closed == "" && h.PressedFor < s.PressureGrace {
+		h.PSICPU, h.PSIMem, h.PSIIO, h.Pressed = 0, 0, 0, nil
+	}
+	return takes(s, c, h)
+}
+
 // room is how many more runners of a class fit on the hosts that take it.
 func room(s Snapshot, c Class, hosts map[string]Host, alloc map[string][2]float64) int {
 	n := 0
@@ -887,6 +939,11 @@ func stopRule(s Snapshot, h Host, c Class, r Runner, warm bool) (Stop, bool) {
 	case r.State == "starting" && r.ListeningAt.IsZero() && s.ProvisionTimeout > 0 && s.Now.Sub(r.CreatedAt) > s.ProvisionTimeout:
 		return stop("failed", "%s: not listening %s after start", ProvisionTimeout, s.ProvisionTimeout)
 	case r.State != "busy" && !r.ListeningAt.IsZero() && s.IdleTimeout > 0 && s.Now.Sub(r.ListeningAt) > s.IdleTimeout && !warm:
+		// A runner of a warm class is kept unless its host stopped taking the class:
+		// that is why it goes, not the wait.
+		if ok, why := keeps(s, c, h); c.up() > 0 && !ok && why != "" {
+			return stop("failed", "host closed: %s; not kept warm there (no job %s after listening)", why, s.IdleTimeout)
+		}
 		return stop("failed", "idle timeout: no job %s after listening", s.IdleTimeout)
 	}
 	return Stop{}, false
@@ -937,6 +994,17 @@ func (s Snapshot) CPUShare(h Host) float64 {
 func (s Snapshot) cpuShared(h Host) bool {
 	return s.CPUOvercommit > 1 && s.PSICPUThreshold > 0 && h.CPUPressureKnown && h.Kind != "desktop" && h.BudgetCPUs <= 0
 }
+
+// MeasuredCores reports whether placement counts a measured job's cores, not
+// its estimate with the margin, against h's cpu: h lends a cpu budget and
+// cannot show cpu pressure (a Mac, Windows, a desktop without PSI). The
+// margin over a job's largest run is for memory, which a job runs out of;
+// cpu it only shares, and slows. Counted with the margin, a budget runs one
+// job where two fit: jobs that use 4.4 and 3.3 cores are 5.3 and 3.9 with
+// it, over a budget of 8. A host that shows cpu pressure is left as it is:
+// there the pressure says when cores are short. Memory always counts whole,
+// and so does a job nothing is measured of.
+func MeasuredCores(h Host) bool { return h.BudgetCPUs > 0 && !h.CPUPressureKnown }
 
 // Free is free for a host whose runners hold cpus and mem.
 func Free(h Host, cpus, held float64) (cpu, mem float64) {

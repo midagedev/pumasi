@@ -337,6 +337,17 @@ func CollectState(cfg *config.Config, l *ledger.Ledger, live Status, ok bool, no
 		}
 		rs.Watched = size.Estimate{Blind: r.EstBlind}.Watched(r.StartedAt, now)
 		rs.HeldCPUs, rs.HeldMem = size.Charge(size.Estimate{CPUs: rs.EstCPUs, MemBytes: rs.EstMem}, rs.CPUNow, rs.MemBytes, rs.Watched)
+		if i, ok := hosts[r.Host]; ok && r.EstCPUs > 0 {
+			// Where placement counts measured cores, so does what it holds.
+			if snap := live.Hosts[r.Host]; snap != nil {
+				_, psi := snap.PSI["cpu"]
+				if decide.MeasuredCores(decide.Host{BudgetCPUs: minPositive(out.Hosts[i].BudgetCPUs, snap.BudgetCPUs), CPUPressureKnown: psi}) {
+					if m := size.MeasuredCPUs(size.Estimate{CPUs: r.EstCPUs, Runs: r.EstRuns}, rs.CPUNow); m > 0 {
+						rs.HeldCPUs = m
+					}
+				}
+			}
+		}
 		out.Runners = append(out.Runners, rs)
 		if i, ok := hosts[r.Host]; ok {
 			h := &out.Hosts[i]

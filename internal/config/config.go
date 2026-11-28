@@ -38,6 +38,9 @@ type Config struct {
 	PSIMemThreshold float64       `yaml:"-"`
 	PSIIOThreshold  float64       `yaml:"-"`
 	MaxStarting     int           `yaml:"-"`
+	// PressureGrace: how long a host stays over a pressure threshold before
+	// its runners without a job leave it (new runners stop at once).
+	PressureGrace time.Duration `yaml:"-"`
 	// CPUOvercommit: on a server that measures cpu pressure and has no cpu
 	// budget, the cpu its runners hold may add up to this many times its cores;
 	// cpu pressure stops placing there when the cores are in fact short.
@@ -355,7 +358,7 @@ func (c *Config) defaults() {
 	def(&c.WaitAlert, 10*time.Minute)
 	def(&c.PriorityHeadStart, DefaultHeadStart)
 	c.IdleTimeout, c.DemandTTL, c.PSICPUThreshold, c.PSIMemThreshold = 5*time.Minute, 24*time.Hour, 40, 10
-	c.PSIIOThreshold, c.MaxStarting = 50, 4
+	c.PSIIOThreshold, c.MaxStarting, c.PressureGrace = 50, 4, 30*time.Second
 	if c.DiskMinFree == 0 {
 		c.DiskMinFree = 10
 	}

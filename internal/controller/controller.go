@@ -132,8 +132,9 @@ type host struct {
 	ensuredAt time.Time // last restart attempt
 	// Guarded by Controller.mu: runners in a row that failed to start here, and
 	// since when the host is closed for new runners because of it.
-	pressed     []string // pressures over their threshold at the last round (decide.Over); Evaluate's goroutine only
-	closed      string   // why the last round placed nothing here ("" = open); Evaluate's goroutine only
+	pressed     []string  // pressures over their threshold at the last round (decide.Over); Evaluate's goroutine only
+	pressedAt   time.Time // since when pressed has not been empty (zero = it is); Evaluate's goroutine only
+	closed      string    // why the last round placed nothing here ("" = open); Evaluate's goroutine only
 	provFails   int
 	quarantined time.Time
 	probedAt    time.Time
@@ -723,7 +724,7 @@ func (c *Controller) syncRunners(ctx context.Context, live []ledger.Runner) []de
 				c.markerCheck(h, lr, ar)
 			}
 			// What it holds of the host: its estimate, or its use now when that is more.
-			est := size.Estimate{CPUs: cmp.Or(lr.EstCPUs, ar.CPUs), MemBytes: cmp.Or(lr.EstMem, ar.MemBytes), Blind: lr.EstBlind}
+			est := size.Estimate{CPUs: cmp.Or(lr.EstCPUs, ar.CPUs), MemBytes: cmp.Or(lr.EstMem, ar.MemBytes), Blind: lr.EstBlind, Runs: lr.EstRuns}
 			dr := decide.Runner{Name: ar.Name, Class: ar.Class, Host: h.cfg.Name,
 				State: lr.State, JobKnown: lr.JobID != "", CreatedAt: lr.CreatedAt, ListeningAt: lr.ListeningAt, Container: ar.State, Working: working, Lost: ar.Lost, JobStartedAt: lr.StartedAt}
 			if ar.JobStartedAt != nil && ok {
@@ -732,6 +733,9 @@ func (c *Controller) syncRunners(ctx context.Context, live []ledger.Runner) []de
 			memNow := cmp.Or(ar.MemWork, ar.MemCurrent)
 			dr.Watched = est.Watched(dr.JobStartedAt, now)
 			dr.CPUs, dr.MemBytes = size.Charge(est, ar.CPUNow, memNow, dr.Watched)
+			if lr.EstCPUs > 0 {
+				dr.MeasuredCPUs = size.MeasuredCPUs(est, ar.CPUNow)
+			}
 			// A job that has run long enough tells what its workflow's unmeasured jobs may need.
 			if working && lr.Job != "" && !dr.JobStartedAt.IsZero() && now.Sub(dr.JobStartedAt) >= size.Settle {
 				k := ledger.KeyOf(lr.Repo, lr.Workflow, "")
@@ -764,7 +768,8 @@ func (c *Controller) syncRunners(ctx context.Context, live []ledger.Runner) []de
 			continue
 		}
 		dr := decide.Runner{Name: lr.Name, Class: lr.Class, Host: lr.Host, State: lr.State, JobKnown: lr.JobID != "",
-			CreatedAt: lr.CreatedAt, ListeningAt: lr.ListeningAt, CPUs: lr.EstCPUs, MemBytes: lr.EstMem}
+			CreatedAt: lr.CreatedAt, ListeningAt: lr.ListeningAt, CPUs: lr.EstCPUs, MemBytes: lr.EstMem,
+			MeasuredCPUs: size.MeasuredCPUs(size.Estimate{CPUs: lr.EstCPUs, Runs: lr.EstRuns}, 0)}
 		if est := (size.Estimate{CPUs: lr.EstCPUs, MemBytes: lr.EstMem, Blind: lr.EstBlind}); est.Watched(lr.StartedAt, now) {
 			dr.Watched = true
 			dr.CPUs, dr.MemBytes = size.Charge(est, 0, 0, true)
@@ -833,7 +838,8 @@ func (c *Controller) decideSnapshot(now time.Time, runners []decide.Runner) deci
 	s := decide.Snapshot{Now: now, Runners: runners, PSICPUThreshold: c.cfg.PSICPUThreshold, PSIMemThreshold: c.cfg.PSIMemThreshold,
 		PSIIOThreshold: c.cfg.PSIIOThreshold, MaxStarting: c.cfg.MaxStarting,
 		HeadStart: c.cfg.PriorityHeadStart, BlindHold: size.BlindHold, CPUOvercommit: c.cfg.CPUOvercommit,
-		ProvisionTimeout: c.cfg.ProvisionTimeout, IdleTimeout: c.cfg.IdleTimeout, HostLostAfter: c.cfg.HostLostAfter}
+		ProvisionTimeout: c.cfg.ProvisionTimeout, IdleTimeout: c.cfg.IdleTimeout, HostLostAfter: c.cfg.HostLostAfter,
+		PressureGrace: c.cfg.PressureGrace}
 	for _, h := range c.hosts {
 		if h.snap != nil {
 			h.os = cmp.Or(h.snap.OS, "linux")
@@ -854,6 +860,14 @@ func (c *Controller) decideSnapshot(now time.Time, runners []decide.Runner) deci
 				if decide.Over(a.PSI[res], thr, slices.Contains(dh.Pressed, res)) {
 					h.pressed = append(h.pressed, res)
 				}
+			}
+			switch {
+			case len(h.pressed) == 0:
+				h.pressedAt = time.Time{}
+			case h.pressedAt.IsZero():
+				h.pressedAt = now
+			default:
+				dh.PressedFor = now.Sub(h.pressedAt)
 			}
 			dh.BudgetCPUs = minPositive(dh.BudgetCPUs, a.BudgetCPUs)
 			dh.BudgetMem = int64(minPositive(float64(dh.BudgetMem), float64(a.BudgetMem)))
@@ -900,6 +914,7 @@ func (c *Controller) decideSnapshot(now time.Time, runners []decide.Runner) deci
 				c.runtimes[dd.ID] = d
 			}
 			dd.CPUs, dd.MemBytes, dd.Blind, dd.Sized, dd.Over = est.CPUs, est.MemBytes, est.Blind, "("+est.Source()+")", est.Over
+			dd.MeasuredCPUs = size.MeasuredCPUs(est, 0)
 			if dd.Name != "" {
 				dd.Sized = "for " + dd.Name + " " + dd.Sized
 			}

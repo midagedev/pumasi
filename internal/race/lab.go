@@ -13,8 +13,9 @@ type Setup struct {
 	Run  func(sc Scenario, jobs []Job) Result
 }
 
-// Setups are the ones LabTable compares: the two tuned fixed setups, and
-// pumasi without runners kept warm and as configured.
+// Setups are the ones LabTable compares: the two tuned fixed setups, pumasi
+// without runners kept warm and as configured, and ARC on k3s scaling from
+// zero and keeping one pod per scale set.
 var Setups = []Setup{
 	{"fixed-per-class", func(sc Scenario, jobs []Job) Result { return RunFixed(PerClass(jobs), jobs) }},
 	{"fixed-split", func(sc Scenario, jobs []Job) Result { return RunFixed(Split(jobs), jobs) }},
@@ -22,6 +23,8 @@ var Setups = []Setup{
 	{"pumasi", func(sc Scenario, jobs []Job) Result { return RunPumasi(sc, jobs) }},
 	{"pumasi-nowarm+ahead", func(sc Scenario, jobs []Job) Result { sc.Warm, sc.Ahead = 0, true; return RunPumasi(sc, jobs) }},
 	{"pumasi+ahead", func(sc Scenario, jobs []Job) Result { sc.Ahead = true; return RunPumasi(sc, jobs) }},
+	arcSetup("arc", ARCTuned),
+	arcSetup("arc-min1", ARCMin1),
 }
 
 // Variant is a way the hosts come up and the jobs come.
@@ -112,6 +115,6 @@ func labTable(rows []LabRow) string {
 			nm, np, r.HeldMem, r.Gone, r.Delayed, math.Round(r.DelayedSecs), r.AheadStarted, r.AheadServed, r.OOM, r.PressSecs)
 	}
 	w.Flush()
-	b.WriteString("(seeds 1-10; needs: the jobs that came when the ones they need ended; idle, gone, delayed: pumasi's runners without a job, per run)\n")
+	b.WriteString("(seeds 1-10; needs: the jobs that came when the ones they need ended; idle, gone, delayed: pumasi's runners without a job, per run; arc's idle: its scheduled pods without a job and the Mac's idle default runners)\n")
 	return b.String()
 }
