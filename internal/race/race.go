@@ -1222,13 +1222,18 @@ func RunPumasi(sc Scenario, jobs []Job) Result {
 			e := estimate(measured, jobs[ji].Kind)
 			d := decide.Demand{ID: fmt.Sprint(ji), Class: kindOf(jobs[ji].Kind).Class, FirstSeen: at(arr.at[ji]), Name: jobs[ji].Kind, Blind: e.Blind}
 			if !e.Blind {
-				d.CPUs, d.MemBytes = e.CPUs, e.MemBytes
+				d.CPUs, d.MemBytes, d.MeasuredCPUs = e.CPUs, e.MemBytes, size.MeasuredCPUs(e, 0)
 			}
 			s.Demand = append(s.Demand, d)
 		}
 		for _, r := range runners {
 			dr := decide.Runner{Name: r.name, Class: r.class, Host: r.host, State: "starting", CreatedAt: at(r.created), Container: "running"}
 			dr.CPUs, dr.MemBytes = charge(r, t)
+			now := 0.0
+			if r.run != nil {
+				now = r.run.cpu
+			}
+			dr.MeasuredCPUs = size.MeasuredCPUs(r.est, now)
 			switch {
 			case r.run != nil:
 				dr.State, dr.JobKnown, dr.Working, dr.JobStartedAt, dr.ListeningAt = "busy", true, true, at(r.run.started), at(r.ready)
