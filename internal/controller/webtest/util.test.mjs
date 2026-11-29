@@ -2,7 +2,7 @@
 // It sits outside web/ so that it is not served with the dashboard.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { expectText, expressRow, hostLoad, readyLine, shownRatio, stepOf, machineShare, cardGB, moreProblems, attentionWords, aheadOf, aheadJobs, aheadWarm, startedFor, gaveOther, cardHead, restOf } from "../web/js/util.js";
+import { expectText, expressRow, hostLoad, readyLine, shownRatio, stepOf, machineShare, cardGB, moreProblems, attentionWords, aheadOf, aheadMay, aheadJobs, aheadWarm, startedFor, gaveOther, cardHead, restOf } from "../web/js/util.js";
 
 const GiB = 1024 ** 3;
 
@@ -128,6 +128,9 @@ test("a runner started ahead names every job it may get, not the one its start c
   // alone, it names its one job; a job of its class already waiting goes first
   assert.equal(aheadJobs(rs.slice(0, 1), rs[0]), "package (arm64)");
   assert.equal(aheadJobs(rs, rs[0], [{ class: "release", job: "sign" }, { class: "e2e", job: "x" }]), "sign, package (amd64) or 1 more");
+  // what needs release-check is the expected jobs alone, not the one waiting
+  const M = aheadMay(rs, rs[0], [{ class: "release", job: "sign" }]);
+  assert.deepEqual([M.expected, M.waiting, M.after], [["package (amd64)", "package (arm64)"], ["sign"], ["release-check"]]);
   // once it runs a job it is not ahead, even before GitHub names the job
   assert.equal(aheadOf({ ...rs[0], job: "package (amd64)" }), null);
   assert.equal(aheadOf({ ...rs[0], state: "busy" }), null);

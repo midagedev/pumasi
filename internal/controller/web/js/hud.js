@@ -9,11 +9,12 @@ const $ = (id) => document.getElementById(id);
 // the jobs expected, not one: GitHub hands the class's next job to whichever
 // of its runners listens, so it runs the job it gets, not one it is for.
 const aheadText = (r, held, s) => {
-  const M = aheadMay(s.runners, r, s.waitingJobs), one = M.jobs.length === 1;
+  const M = aheadMay(s.runners, r, s.waitingJobs), one = M.expected.length === 1;
   const after = orList(M.after) || "another job";
-  return `Started ahead: ${one ? M.jobs[0] + " needs" : orList(M.jobs) + " need"} ${after} (the workflow's needs:), so GitHub asks for ${one ? "its runner" : "their runners"} only once that one ends. `
+  return `Started ahead: ${orList(M.expected)} ${one ? "needs" : "need"} ${after} (the workflow's needs:), so GitHub asks for ${one ? "its runner" : "their runners"} only once that one ends. `
     + `This one was started as it was about to end, to be up when ${one ? "the job comes" : "they come"} instead of after. `
-    + (one ? "" : `It gets whichever of them GitHub hands it first: GitHub gives a class's next job to whichever of its runners listens. `)
+    + (M.waiting.length ? `${orList(M.waiting)}, of its class, already ${M.waiting.length === 1 ? "waits" : "wait"} and GitHub hands the oldest first. ` : "")
+    + (M.jobs.length > 1 ? `It gets whichever of ${M.jobs.length === 2 ? "the two" : "them"} GitHub hands it first: GitHub gives a class's next job to whichever of its runners listens. ` : "")
     + `It holds ${gb(held)}, the largest job expected when it started; if no job comes it goes at the idle timeout.`;
 };
 // offJobs: what an offline host was last seen running: its jobs, as the map

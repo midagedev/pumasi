@@ -150,7 +150,8 @@ export function aheadMay(runners, r, waiting = []) {
   if (!peers.length) peers.push(A);
   const uniq = (xs) => [...new Set(xs.filter(Boolean))];
   const first = uniq((waiting || []).filter((j) => j.class === r.class).map((j) => j.job));
-  return { jobs: uniq([...first, ...peers.map((B) => B.job).sort()]), after: uniq(peers.map((B) => B.after)) };
+  const expected = uniq(peers.map((B) => B.job).sort());
+  return { jobs: uniq([...first, ...expected]), expected, waiting: first, after: uniq(peers.map((B) => B.after)) };
 }
 // orList: "a", "a or b", "a, b or 2 more".
 export const orList = (xs) => (xs.length <= 2 ? xs.join(" or ") : `${xs[0]}, ${xs[1]} or ${xs.length - 2} more`);

@@ -207,7 +207,7 @@ function fit(instant) {
   // state word takes a line of its own under the name, and the card it pushes up)
   const idx = $("index");
   const padL = wide && idx.offsetParent ? idx.getBoundingClientRect().right - $("stage").getBoundingClientRect().left + 8 : 6;
-  const padR = wide ? 16 : 6, padT = wide ? 150 : 140, padB = wide ? 40 : 50;
+  const padR = wide ? 16 : 6, padT = wide ? 150 : view.w < 640 ? 140 : 96, padB = wide ? 40 : 50;
   let z = Math.min((view.w - padL - padR) / (x1 - x0), (view.h - padT - padB) / (y1 - y0));
   // a tall phone: the plant is a diagonal band, so fitting its width leaves most of
   // the screen empty. Come closer (the ends are a drag away) so the halls read.
@@ -299,8 +299,8 @@ function tipText(h) {
     const A = aheadOf(r);
     if (A) {
       // the jobs it may get: GitHub hands the class's next job to whichever runner listens
-      const M = aheadMay(s.runners, r, s.waitingJobs), one = M.jobs.length === 1;
-      return [`ahead: ${orList(M.jobs)}`, `started on ${r.host}${M.after.length ? `, as ${orList(M.after)} (what ${one ? "it needs" : "they need"}) ends` : ""}: up before ${one ? "the job comes" : "they come"}, so ${one ? "it need" : "they need"} not wait for a runner${one ? "" : "; it gets whichever GitHub hands it first"}; holds ${gb(held)}, the largest job expected`];
+      const M = aheadMay(s.runners, r, s.waitingJobs), one = M.expected.length === 1;
+      return [`ahead: ${orList(M.jobs)}`, `started on ${r.host} to be up before ${orList(M.expected)} ${one ? "comes" : "come"}${M.after.length ? `, expected as ${orList(M.after)} ends` : ""}${M.waiting.length ? `; ${orList(M.waiting)} already ${M.waiting.length === 1 ? "waits" : "wait"}` : ""}${M.jobs.length > 1 ? "; it gets whichever GitHub hands it first" : ""}; holds ${gb(held)}, the largest job expected`];
     }
     if (r.state === "starting") return ["a runner starting", `class ${r.class} on ${r.host}`];
     if (isReady(r)) return [`ready: ${r.class}`, `up with no job yet on ${r.host}; holds ${gb(held)}, the largest recent ${r.class} job` + (r.givesWay ? "; steps aside for a waiting job of another class" : "; kept whatever waits")];
