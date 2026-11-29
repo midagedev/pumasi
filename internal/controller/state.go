@@ -192,9 +192,12 @@ type RunnerState struct {
 	// GivesWay: up without a job, it steps aside for a waiting job of another
 	// class that needs its room (one of its own class it simply takes).
 	GivesWay bool `json:"givesWay,omitempty"`
-	// Ahead: a runner with no job started for a job expected to come, and
-	// after what ("package (amd64) expected in ~4s, when release-check ends"):
-	// the runner it holds is for that job.
+	// Ahead: a runner with no job started ahead, and the expected job its
+	// start counted ("package (amd64) expected in ~4s, when release-check
+	// ends"). It is not the job the runner will get: GitHub hands a class's
+	// next job to whichever of its runners listens, so a runner started for
+	// one may get a sibling. The jobs it may get are those of every runner of
+	// its class started ahead. Empty once it runs a job, named or not yet.
 	Ahead string `json:"ahead,omitempty"`
 }
 
@@ -325,7 +328,7 @@ func CollectState(cfg *config.Config, l *ledger.Ledger, live Status, ok bool, no
 		if a, ok := sampled[r.Name]; ok {
 			rs.CPUSec, rs.CPUNow, rs.MemBytes, rs.MemLimit, rs.Slot = a.CPUSec, a.CPUNow, cmp.Or(a.MemWork, a.MemCurrent), a.LimitMem, a.Slot
 		}
-		if r.Job == "" {
+		if r.Job == "" && r.State != "busy" {
 			if ds, _, err := l.RunnerHistory(r.Name); err == nil {
 				for _, d := range ds {
 					if d.Action == "start" {

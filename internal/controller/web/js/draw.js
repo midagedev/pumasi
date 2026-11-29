@@ -3,7 +3,7 @@
 // sorted back to front, then light, smoke and the labels.
 import { TW, TH, TZ, box, cylinder, poly, noiseTile } from "./iso.js";
 import { HALL_D, LY0, BELT_Z } from "./world.js";
-import { GiB, rgb, shade, mix, hex, clamp, hash, rng, gib, dur, osBadge, since, plainReason, gb, cpus, ago, isReady, aheadOf, overflowWords, machineShare, cardGB, aheadJobs, aheadWarm, restOf } from "./util.js";
+import { GiB, rgb, shade, mix, hex, clamp, hash, rng, gib, dur, osBadge, since, plainReason, gb, cpus, ago, isReady, aheadOf, overflowWords, machineShare, cardGB, aheadJobs, aheadWarm, restOf, cardHead } from "./util.js";
 
 const WALL_H = 2.3;
 
@@ -1049,7 +1049,7 @@ export class Scene {
       else if (m.was) sub = `held ${gb(m.was.mem)} ${m.was.why === "ready" ? "while ready" : "while watched"} → ${gb(held)}, its job's size`;
       else if (ready && (detail || r.givesWay)) sub = `holds ${gb(held)}${r.givesWay ? " · gives way" : " · kept"}`;
       else if (detail && r.state !== "starting") sub = `uses ${gb(r.memBytes || 0)} · holds ${gb(held)}`;
-      tags.push({ x: sx, y: sy - 6, title: r.job || (A && ready ? "ahead: " + aheadJobs(w.state.runners, r) : r.state === "starting" ? "starting…" : ready ? "ready: " + r.class : "waiting for its job"), sub, dot: lamp, mid: true, kind: "runner", id: m.name, sel: isSel("runner", m.name), prio: isSel("runner", m.name) ? 0 : A ? 3 : 4 }); // ahead: moves up rather than drop
+      tags.push({ x: sx, y: sy - 6, title: r.job || (A && ready ? "ahead: " + aheadJobs(w.state.runners, r, w.state.waitingJobs) : r.state === "starting" ? "starting…" : ready ? "ready: " + r.class : r.state === "busy" ? "a job (GitHub has not named it yet)" : "waiting for its job"), sub, dot: lamp, mid: true, kind: "runner", id: m.name, sel: isSel("runner", m.name), prio: isSel("runner", m.name) ? 0 : A ? 3 : 4 }); // ahead: moves up rather than drop
     }
     // zoomed in, a waiting crate says which job it is
     if (z > 1.3) {
@@ -1194,7 +1194,9 @@ export class Scene {
       const long = pack(keys(true)), brief = pack(keys(false));
       tg.leg = brief.length < long.length ? brief : long;
     }
-    const h = 30 + (off ? 50 : 46) + (tg.leg ? 15 * (tg.leg.length - 1) : 0) + (lines.length ? 18 + lines.length * 16 : tg.all === 0 && !off ? 18 : 0) + 6;
+    // the name and the state word: side by side, or the word on its own line
+    tg.head = cardHead((s, px, wt) => { ctx.font = `${wt} ${px}px ui-sans-serif, system-ui, sans-serif`; return ctx.measureText(s).width; }, tg.title, tg.L.word.toUpperCase(), W, pad);
+    const h = 30 + (tg.head.stacked ? 22 : 0) + (off ? 50 : 46) + (tg.leg ? 15 * (tg.leg.length - 1) : 0) + (lines.length ? 18 + lines.length * 16 : tg.all === 0 && !off ? 18 : 0) + 6;
     tg.lines = lines;
     // a hall near the screen's edge keeps its whole card in view (a narrow screen)
     const vw = this.v.w;
@@ -1224,21 +1226,22 @@ export class Scene {
     }
     // name, and the state in one word
     ctx.textBaseline = "middle";
+    // stacked (a narrow card): the whole name on the first line, the word under it
     const word = L.word.toUpperCase();
-    ctx.font = "800 12px ui-sans-serif, system-ui, sans-serif";
-    const ww = ctx.measureText(word).width + 12;
+    const { fs, ww, stacked } = tg.head;
     const soft = L.tone === "ok" || L.tone === "ready";
+    const wx = stacked ? x + pad : x + w - pad - ww, wy = stacked ? y + 30 : y + 8;
+    ctx.font = "800 12px ui-sans-serif, system-ui, sans-serif";
     ctx.fillStyle = rgb(tone, soft ? 0.2 : 0.9);
-    roundRect(ctx, x + w - pad - ww, y + 8, ww, 19, 5); ctx.fill();
+    roundRect(ctx, wx, wy, ww, 19, 5); ctx.fill();
     ctx.fillStyle = soft ? rgb(tone) : L.tone === "off" ? "#fff" : "#111";
-    ctx.fillText(word, x + w - pad - ww + 6, y + 18);
+    ctx.fillText(word, wx + 6, wy + 10);
     ctx.fillStyle = th.text;
-    let fs = 15;
-    for (; fs > 11; fs--) { ctx.font = `800 ${fs}px ui-sans-serif, system-ui, sans-serif`; if (ctx.measureText(tg.title).width <= w - ww - 2 * pad - 6) break; }
-    ctx.save(); ctx.beginPath(); ctx.rect(x, y, w - ww - pad - 4, hh); ctx.clip();
+    ctx.font = `800 ${fs}px ui-sans-serif, system-ui, sans-serif`;
+    ctx.save(); ctx.beginPath(); ctx.rect(x, y, stacked ? w - pad : w - ww - pad - 4, hh); ctx.clip();
     ctx.fillText(tg.title, x + pad, y + 18);
     ctx.restore();
-    let cy = y + 30;
+    let cy = y + 30 + (stacked ? 22 : 0);
     const off = L.word === "offline" || L.word === "no data";
     if (off) {
       ctx.fillStyle = rgb(tone);

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -356,6 +357,37 @@ func TestDemoStartsRunnersAhead(t *testing.T) {
 	}
 	if ahead == 0 || !soon {
 		t.Errorf("no runner started ahead (%d) or no job of release expected (%v)", ahead, soon)
+	}
+}
+
+// The demo hands jobs as GitHub does, to whichever runner of the class
+// listens: at its second release (seed 1) the runner started ahead for
+// package (arm64) listens first and gets package (amd64). The runners of the
+// class started ahead carry both jobs between them, which is what the
+// dashboard names for each (aheadMay), and the finished job is the one run.
+func TestDemoAheadRunnerMayGetASibling(t *testing.T) {
+	d := NewDemo(1)
+	now := time.Now()
+	ahead := map[string]string{}
+	var pair []string
+	for _, r := range d.view(4142, now).state().Runners {
+		if r.Class == "release" && r.Ahead != "" {
+			ahead[r.Name] = r.Ahead
+			pair = append(pair, strings.SplitN(r.Ahead, " expected", 2)[0])
+		}
+	}
+	slices.Sort(pair)
+	if !slices.Equal(pair, []string{"package (amd64)", "package (arm64)"}) {
+		t.Fatalf("release runners ahead at 4142: %v", ahead)
+	}
+	swapped := false
+	for _, r := range d.view(4146, now).state().Runners {
+		if a, ok := ahead[r.Name]; ok && r.Job != "" && !strings.HasPrefix(a, r.Job+" ") {
+			swapped = true
+		}
+	}
+	if !swapped {
+		t.Errorf("no runner got another job than its start counted: %v", ahead)
 	}
 }
 

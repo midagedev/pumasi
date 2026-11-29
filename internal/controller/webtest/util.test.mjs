@@ -2,7 +2,7 @@
 // It sits outside web/ so that it is not served with the dashboard.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { expectText, expressRow, hostLoad, readyLine, shownRatio, stepOf, machineShare, cardGB, moreProblems, attentionWords, aheadJobs, aheadWarm, restOf } from "../web/js/util.js";
+import { expectText, expressRow, hostLoad, readyLine, shownRatio, stepOf, machineShare, cardGB, moreProblems, attentionWords, aheadOf, aheadJobs, aheadWarm, startedFor, gaveOther, cardHead, restOf } from "../web/js/util.js";
 
 const GiB = 1024 ** 3;
 
@@ -110,14 +110,58 @@ test("a problem is a problem finding, and the List counts waits and notes apart"
 test("an ahead tag counts the host's runners kept warm", () => {
   const ah = (name) => ({ name, host: "a", class: "release", state: "idle", ahead: "package expected in ~5s, when release-check ends" });
   const rs = [ah("r1"), ah("r2"), { name: "w", host: "a", class: "pr-checks", state: "idle" }, { name: "x", host: "b", class: "pr-checks", state: "idle" }];
-  assert.equal(aheadJobs(rs, rs[0]), "a release job (one of 2 runners)");
-  assert.equal(aheadJobs(rs.slice(1), rs[1]), "package");
+  assert.equal(aheadJobs(rs, rs[0]), "package");
   assert.equal(aheadWarm(rs, rs[0]), "plus 1 kept warm");
   assert.equal(aheadWarm(rs.slice(0, 2), rs[0]), "");
-  // one of the two still starting: the tag says the one that listens, so 1 + 3 warm make 4 READY
   const st = [{ ...ah("r1"), state: "starting" }, ah("r2"), ...["p", "d1", "d2"].map((name) => ({ name, host: "a", class: "deploy", state: "idle" }))];
-  assert.equal(aheadJobs(st, st[1]), "package");
   assert.equal(aheadWarm(st, st[1]), "plus 3 kept warm");
+});
+
+// The demo's release (seed 1, 4142s): the runner started for package (arm64)
+// listens while the one for package (amd64) still starts, and GitHub hands
+// it package (amd64). Neither tag may name one job: each may get either.
+test("a runner started ahead names every job it may get, not the one its start counted", () => {
+  const ah = (name, job, state = "idle") => ({ name, host: "a", class: "release", state, ahead: `${job} expected in ~5s, when release-check ends` });
+  const rs = [ah("arm", "package (arm64)"), ah("amd", "package (amd64)", "starting"), { name: "w", host: "a", class: "pr-checks", state: "idle", ahead: "lint expected in ~3s, when build ends" }];
+  assert.equal(aheadJobs(rs, rs[0]), "package (amd64) or package (arm64)");
+  assert.equal(aheadJobs(rs, rs[1]), "package (amd64) or package (arm64)");
+  // alone, it names its one job; a job of its class already waiting goes first
+  assert.equal(aheadJobs(rs.slice(0, 1), rs[0]), "package (arm64)");
+  assert.equal(aheadJobs(rs, rs[0], [{ class: "release", job: "sign" }, { class: "e2e", job: "x" }]), "sign, package (amd64) or 1 more");
+  // once it runs a job it is not ahead, even before GitHub names the job
+  assert.equal(aheadOf({ ...rs[0], job: "package (amd64)" }), null);
+  assert.equal(aheadOf({ ...rs[0], state: "busy" }), null);
+  assert.equal(aheadJobs(rs, { ...rs[0], state: "busy" }), "");
+});
+
+// A start decision names a job; GitHub may hand the runner another. The
+// runner's panel says so rather than leave the decision to read as its job.
+test("a runner given another job than its start named says so", () => {
+  const ahead = "ahead: package (arm64) expected in ~5s, when release-check ends (1 of 1 expected), holds 1.8cpu/3.9G of the free 19.5cpu/12.1G";
+  const regular = "takes 1.9cpu/3.8G of the free 24.4cpu/12.8G for package (arm64) (learned from 10 runs, the largest 1.5cpu/3.1G); ahead of x in its class";
+  assert.equal(startedFor(ahead), "package (arm64)");
+  assert.equal(startedFor(regular), "package (arm64)");
+  assert.equal(startedFor("takes 1.9cpu/3.8G of the free 24.4cpu/12.8G (learned from 10 runs, the largest 1.5cpu/3.1G)"), "");
+  assert.equal(startedFor("warm: kept up for the class's next job (1 of 1), holds 1.0cpu/2.0G"), "");
+  for (const reason of [ahead, regular]) {
+    const ds = [{ action: "start", reason }];
+    assert.equal(gaveOther(ds, "package (amd64)"), "Started for package (arm64); GitHub gave it package (amd64) instead: it hands a class's next job to whichever of its runners listens first.");
+    assert.equal(gaveOther(ds, "package (arm64)"), "");
+    assert.equal(gaveOther(ds, ""), "");
+  }
+});
+
+// A host card's name stays whole: on a phone's narrow card a long state word
+// goes on a line of its own; on a wide card both share the first line.
+test("a host card gives a long state word its own line rather than cut the name", () => {
+  const measure = (s, px) => s.length * px * 0.62; // a stand-in for the canvas's widths
+  const phone = cardHead(measure, "linux-server", "5 READY", 150);
+  assert.equal(phone.stacked, true);
+  assert.ok(measure("linux-server", phone.fs) <= 150 - 20, "the whole name fits the line");
+  assert.equal(cardHead(measure, "wsl-desktop", "CLOSED", 150).stacked, true);
+  const wide = cardHead(measure, "linux-server", "5 READY", 250);
+  assert.deepEqual([wide.stacked, wide.fs >= 12], [false, true]);
+  assert.equal(cardHead(measure, "mac", "OK", 150).stacked, false);
 });
 
 // The CPU line on the List and the wall: held + other use + free make the whole

@@ -48,8 +48,10 @@ func (c Class) up() int {
 	return max(c.Warm, c.Soon)
 }
 
-// soonFor is the i-th expected job of the class in words: each runner
-// started ahead names its own job, not all the first one.
+// soonFor is the i-th expected job of the class in words, for the reason:
+// each start counts one more of them (i of Soon). It does not bind the
+// runner to that job: GitHub hands the class's next job to whichever of its
+// runners listens, so the runners started ahead share the jobs expected.
 func soonFor(c Class, i int) string {
 	if len(c.SoonFor) == 0 {
 		return "a job of the class is expected"

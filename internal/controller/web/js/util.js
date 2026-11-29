@@ -127,19 +127,68 @@ export const isReady = (r) => !r.job && r.state === "idle";
 export const overflowWords = (ov) => `takes ${ov.take ? "up to " + ov.take + (ov.take === 1 ? " job" : " jobs") : "no jobs"} now, holds ${ov.held}`;
 // ahead: a runner with no job started for one expected to come, the job it
 // needs about to end (state's runner.ahead: "X expected in ~Ns, when Y
-// ends"). Its parts, or null.
+// ends"). Its parts, or null. X is the expected job that placement counted
+// when it started the runner, not the job it will get: GitHub hands a
+// class's next job to whichever of its runners listens (see aheadMay). A
+// busy runner whose job GitHub has not named yet is no longer ahead.
 export function aheadOf(r) {
-  if (!r || r.job || !r.ahead) return null;
+  if (!r || r.job || !r.ahead || r.state === "busy") return null;
   const m = /^(.*) expected in ~(\d+)s, when (.*) ends$/.exec(r.ahead);
   return m ? { job: m[1], in: +m[2], after: m[3] } : { job: r.ahead, after: "" };
 }
 
-// aheadJobs: the job a ready runner started ahead is for. GitHub hands the
-// class's jobs to whichever runner listens: several up together are for any
-// (one still starting does not listen yet, and is not counted).
-export function aheadJobs(runners, r) {
-  const A = aheadOf(r), n = runners.filter((x) => { const B = aheadOf(x); return B && x.class === r.class && B.after === A.after && (x === r || isReady(x)); }).length;
-  return n > 1 ? `a ${r.class} job (one of ${n} runners)` : A.job;
+// aheadMay: the jobs a runner started ahead may get, and what they wait on.
+// GitHub hands a class's jobs to whichever of its runners listens, so each
+// runner of the class started ahead (starting ones too: a ready one takes
+// the job they were started for if it comes first) may get any of the jobs
+// they were started for, and a job of the class already waiting goes first.
+// Sorted, so that every runner of the class names them alike.
+export function aheadMay(runners, r, waiting = []) {
+  const A = aheadOf(r);
+  if (!A) return null;
+  const peers = (runners || []).map(aheadOf).filter((B, i) => B && runners[i].class === r.class);
+  if (!peers.length) peers.push(A);
+  const uniq = (xs) => [...new Set(xs.filter(Boolean))];
+  const first = uniq((waiting || []).filter((j) => j.class === r.class).map((j) => j.job));
+  return { jobs: uniq([...first, ...peers.map((B) => B.job).sort()]), after: uniq(peers.map((B) => B.after)) };
+}
+// orList: "a", "a or b", "a, b or 2 more".
+export const orList = (xs) => (xs.length <= 2 ? xs.join(" or ") : `${xs[0]}, ${xs[1]} or ${xs.length - 2} more`);
+
+// aheadJobs: what a runner started ahead may get, in words: the one job
+// expected, or the jobs, any of which GitHub may hand it.
+export function aheadJobs(runners, r, waiting = []) {
+  const M = aheadMay(runners, r, waiting);
+  return M ? orList(M.jobs) : "";
+}
+// startedFor: the job a start decision named (an ahead runner's expected job,
+// or the waiting job a runner was started for, "… for <job> (learned from …"),
+// "" when it named none.
+export function startedFor(reason) {
+  const r = reason || "";
+  const m = /^ahead: (.*?) expected in ~\d+s, when /.exec(r) || / for (.+?) \((?:learned from|no measured run|the class's first estimate)/.exec(r);
+  return m ? m[1] : "";
+}
+// gaveOther: a note when a runner got another job than the one its start
+// decision named (GitHub hands a class's next job to whichever runner
+// listens), so that the decision does not read as the job it ran.
+export function gaveOther(decisions, job) {
+  if (!job) return "";
+  const d = (decisions || []).find((x) => x.action === "start");
+  const f = d && startedFor(d.reason);
+  return f && f !== job ? `Started for ${f}; GitHub gave it ${job} instead: it hands a class's next job to whichever of its runners listens first.` : "";
+}
+// cardHead: how a host card's first line fits its name and its state word.
+// The name keeps a readable size beside the word; when it would not (a
+// phone's narrow card, a long word like 5 READY), the word gets a line of
+// its own under the name instead of the name being cut. measure(text, px,
+// weight) is the text's width; w the card's width, pad its inner margin.
+export function cardHead(measure, title, word, w, pad = 10) {
+  const ww = measure(word, 12, 800) + 12;
+  for (let fs = 15; fs >= 12; fs--) if (measure(title, fs, 800) <= w - ww - 2 * pad - 6) return { fs, ww, stacked: false };
+  let fs = 15;
+  while (fs > 11 && measure(title, fs, 800) > w - 2 * pad) fs--;
+  return { fs, ww, stacked: true };
 }
 // aheadWarm: the host's other ready runners, kept warm, as the ahead tag says
 // them, so that the tags there add up to the READY on the host's card.

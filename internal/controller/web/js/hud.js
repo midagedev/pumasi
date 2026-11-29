@@ -1,15 +1,20 @@
 // The HUD and the list view: every fact the plant shows, as text, with the
 // command to type next to each problem. Agents read this; people click it.
-import { el, gib, mib, dur, clock, since, size, osBadge, parseReason, rgb, GiB, gb, gbn, cpus, ago, hostLoad, plainReason, levelWord, kindWord, expectText, isReady, aheadOf, overflowWords, readyLine, shownRatio, stepOf, cardGB, machineShare, moreProblems, problemLabel, attentionWords, restOf } from "./util.js";
+import { el, gib, mib, dur, clock, since, size, osBadge, parseReason, rgb, GiB, gb, gbn, cpus, ago, hostLoad, plainReason, levelWord, kindWord, expectText, isReady, aheadOf, aheadMay, aheadJobs, orList, gaveOther, overflowWords, readyLine, shownRatio, stepOf, cardGB, machineShare, moreProblems, problemLabel, attentionWords, restOf } from "./util.js";
 import { classesOf } from "./world.js";
 
 const $ = (id) => document.getElementById(id);
 // runCount: "3 running · 2 ready", the header chip's words for a few runners.
-// aheadText: what a runner started ahead of a job is for, in a sentence.
-const aheadText = (r, held) => {
-  const A = aheadOf(r);
-  return `Started ahead: ${A.job} needs ${A.after || "another job"} (its workflow's needs:), so GitHub asks for its runner only once that one ends. `
-    + `This one was started as it was about to end, to be up when the job comes instead of after. It holds ${gb(held)}, that job's size; if the job does not come it goes at the idle timeout.`;
+// aheadText: what a runner started ahead may get, in a sentence. It names
+// the jobs expected, not one: GitHub hands the class's next job to whichever
+// of its runners listens, so it runs the job it gets, not one it is for.
+const aheadText = (r, held, s) => {
+  const M = aheadMay(s.runners, r, s.waitingJobs), one = M.jobs.length === 1;
+  const after = orList(M.after) || "another job";
+  return `Started ahead: ${one ? M.jobs[0] + " needs" : orList(M.jobs) + " need"} ${after} (the workflow's needs:), so GitHub asks for ${one ? "its runner" : "their runners"} only once that one ends. `
+    + `This one was started as it was about to end, to be up when ${one ? "the job comes" : "they come"} instead of after. `
+    + (one ? "" : `It gets whichever of them GitHub hands it first: GitHub gives a class's next job to whichever of its runners listens. `)
+    + `It holds ${gb(held)}, the largest job expected when it started; if no job comes it goes at the idle timeout.`;
 };
 // offJobs: what an offline host was last seen running: its jobs, as the map
 // card counts them, and its ready runners, as the header does.
@@ -351,18 +356,18 @@ function build(sel, actions) {
       const held = r.heldMem || r.estMem;
       const box = el("div", {});
       const out = el("div", { "data-runner": r.name },
-        el("div", { class: "kind", text: "runner · a machine on the map" }), el("h3", { text: r.job || (r.state === "starting" ? "starting…" : r.name) }),
+        el("div", { class: "kind", text: "runner · a machine on the map" }), el("h3", { text: r.job || (r.state === "starting" ? "starting…" : r.state === "busy" ? "a job GitHub has not named yet" : r.name) }),
         el("div", { class: "note", text: `on ${r.host} · class ${r.class} · ${r.state === "busy" ? "running for " + ago(r.ageSeconds) : isReady(r) ? "ready for " + ago(r.ageSeconds) : r.state}` }),
-        aheadOf(r) ? el("div", { class: "why-big ready", text: aheadText(r, held) }) : isReady(r) ? el("div", { class: "why-big ready", text: `Ready: up with no job yet. It holds ${gb(held)}, the largest recent ${r.class} job, so whichever comes fits; when it gets one it holds that job's size. ` + (r.givesWay ? "It steps aside for a waiting job of another class that needs its room." : "Its class keeps it up whatever waits (warmMin).") }) : null,
+        aheadOf(r) ? el("div", { class: "why-big ready", text: aheadText(r, held, s) }) : isReady(r) ? el("div", { class: "why-big ready", text: `Ready: up with no job yet. It holds ${gb(held)}, the largest recent ${r.class} job, so whichever comes fits; when it gets one it holds that job's size. ` + (r.givesWay ? "It steps aside for a waiting job of another class that needs its room." : "Its class keeps it up whatever waits (warmMin).") }) : null,
         facts([["CPU now / held", `${cpus(r.cpuNow || 0)} / ${cpus(r.heldCpus || r.estCpus)}`],
           ["memory now / held", `${r.memBytes ? gb(r.memBytes) : "-"} / ${gb(held)}`],
-          ["size from", aheadOf(r) ? "the job it was started for" : isReady(r) ? "its class's largest recent job, until it has its own" : r.estRuns ? `its job's last ${r.estRuns} runs, largest + 20% (expects ${cpus(r.estCpus)} · ${gb(r.estMem)})` : r.watched ? "a first guess, watched: it holds 3× until its size shows" : "the class's first guess"],
+          ["size from", aheadOf(r) ? "the largest job expected when it started" : isReady(r) ? "its class's largest recent job, until it has its own" : r.estRuns ? `its job's last ${r.estRuns} runs, largest + 20% (expects ${cpus(r.estCpus)} · ${gb(r.estMem)})` : r.watched ? "a first guess, watched: it holds 3× until its size shows" : "the class's first guess"],
           ["memory limit", r.memLimit ? gb(r.memLimit) + (r.memBytes > 0.9 * r.memLimit ? " — close" : "") : "-"],
           ["runner", r.name], ["slot", r.slot || "-"]]),
         r.memBytes > r.estMem && r.estMem ? el("div", { class: "note", text: "Using more than expected: it goes on, and its next run gets more room." }) : null,
         section("Decisions and log", box),
         section("What to do", ...mine((f) => f.runner === r.name), copyable(curl("api/job?runner=" + encodeURIComponent(r.name)), "", "its decisions and the end of its log")));
-      loadHistory(r.name, box);
+      loadHistory(r.name, box, r.job);
       return out;
     }
     case "job": {
@@ -396,7 +401,7 @@ function build(sel, actions) {
           ["memory peak / expected", (j.memWorkPeak || j.memPeak ? gb(j.memWorkPeak || j.memPeak) : "-") + " / " + (j.estMem ? gb(j.estMem) : "-")], ["exit", j.exitCode === null || j.exitCode === undefined ? "-" : j.exitCode]]),
         section("Decisions and log", box),
         section("What to do", copyable(curl("api/job?runner=" + encodeURIComponent(j.runner)), "", "the same as text")));
-      loadHistory(j.runner, box);
+      loadHistory(j.runner, box, j.job);
       return out;
     }
     case "explain": {
@@ -426,7 +431,7 @@ const sz = (c, b) => `${cpus(c)} · ${gb(b)}`;
 function runnerRows(runners, actions) {
   if (!runners.length) return el("div", { class: "note", text: "none" });
   return el("ul", { class: "rows" }, runners.map((r) => el("li", {}, el("button", { type: "button", "data-runner": r.name, onclick: () => actions.select({ kind: "runner", id: r.name }) },
-    el("span", { text: r.job || (aheadOf(r) ? "ahead: " + aheadOf(r).job : isReady(r) ? "ready" : r.state) }), el("span", { text: r.state === "starting" ? `${r.class} · starting` : isReady(r) ? `${r.class} · holds ${gb(r.heldMem || r.estMem)}${r.givesWay ? " · gives way" : ""}` : `${r.class} · uses ${gb(r.memBytes || 0)} of ${gb(r.heldMem || r.estMem)}` })))));
+    el("span", { text: r.job || (aheadOf(r) ? "ahead: " + aheadJobs(store.state.runners, r, store.state.waitingJobs) : isReady(r) ? "ready" : r.state) }), el("span", { text: r.state === "starting" ? `${r.class} · starting` : isReady(r) ? `${r.class} · holds ${gb(r.heldMem || r.estMem)}${r.givesWay ? " · gives way" : ""}` : `${r.class} · uses ${gb(r.memBytes || 0)} of ${gb(r.heldMem || r.estMem)}` })))));
 }
 function jobRows(jobs, actions) {
   return el("ul", { class: "rows" }, jobs.map((j) => el("li", {}, el("button", { type: "button", "data-job-id": j.githubJobId || null, "data-run-id": j.runId, onclick: () => actions.select({ kind: "job", id: jobKey(j) }) },
@@ -434,11 +439,13 @@ function jobRows(jobs, actions) {
     el("span", { text: (j.position ? ordinal(j.position) + " · " : "") + ago(j.waitedSeconds) })))));
 }
 
-async function loadHistory(runner, box) {
+async function loadHistory(runner, box, job) {
   box.replaceChildren(el("div", { class: "note", text: "loading…" }));
   try {
     const d = await fetch("api/job?runner=" + encodeURIComponent(runner) + atParam("&")).then((r) => r.json());
+    const other = gaveOther(d.decisions, job);
     box.replaceChildren(
+      ...(other ? [el("div", { class: "note", "data-gave-other": "", text: other })] : []),
       el("ol", { class: "decisions" }, (d.decisions || []).map((x) => el("li", { text: clock(x.at) + "  " + x.action + (x.host ? " on " + x.host : "") + "  " + x.reason }))),
       el("pre", { text: d.logTail || "(no runner output kept)" }));
   } catch (e) {
@@ -617,9 +624,9 @@ export function renderList(actions) {
       td(nearest(pressures(h, s.limits)), "num opt"), td(h.diskFreePct === null || h.diskFreePct === undefined ? "-" : h.diskFreePct.toFixed(0) + "%", "num opt"),
       td(h.seenSeconds === null || h.seenSeconds === undefined ? "-" : dur(h.seenSeconds) + " ago", "num opt"), td(h.lastDrop || "-", "opt muted"));
   }));
-  fill("l-runners", s.runners.map((r) => el("tr", { "data-runner": r.name, "data-class": r.class, "data-host": r.host }, td(r.name), td(r.class), td(r.host), td(aheadOf(r) ? "ahead" + (r.state === "starting" ? " · starting" : "") : isReady(r) ? "ready" + (r.givesWay ? " · gives way" : "") : r.state, isReady(r) || aheadOf(r) ? "ready" : "muted"), td(r.job || (aheadOf(r) ? "for " + aheadOf(r).job : "-")),
+  fill("l-runners", s.runners.map((r) => el("tr", { "data-runner": r.name, "data-class": r.class, "data-host": r.host }, td(r.name), td(r.class), td(r.host), td(aheadOf(r) ? "ahead" + (r.state === "starting" ? " · starting" : "") : isReady(r) ? "ready" + (r.givesWay ? " · gives way" : "") : r.state, isReady(r) || aheadOf(r) ? "ready" : "muted"), td(r.job || (aheadOf(r) ? "may get " + aheadJobs(s.runners, r, s.waitingJobs) : "-")),
     td(`${(r.cpuNow || 0).toFixed(1)} / ${(r.heldCpus || r.estCpus).toFixed(1)}`, "num"),
-    el("td", {}, mbar([[r.memBytes || 0, r.memBytes > r.estMem ? "#f0b429" : "#40c8be", r.heldMem || r.estMem]]), `${r.memBytes ? gb(r.memBytes) : "-"} / ${gb(r.heldMem || r.estMem)}` + (aheadOf(r) ? " (the job it was started for)" : isReady(r) ? " (its class's largest recent job)" : r.state === "starting" ? "" : r.estRuns ? "" : r.watched ? " (first guess, watched: 3×)" : " (first guess)")),
+    el("td", {}, mbar([[r.memBytes || 0, r.memBytes > r.estMem ? "#f0b429" : "#40c8be", r.heldMem || r.estMem]]), `${r.memBytes ? gb(r.memBytes) : "-"} / ${gb(r.heldMem || r.estMem)}` + (aheadOf(r) ? " (the largest job expected)" : isReady(r) ? " (its class's largest recent job)" : r.state === "starting" ? "" : r.estRuns ? "" : r.watched ? " (first guess, watched: 3×)" : " (first guess)")),
     td(dur(r.ageSeconds), "num opt"))), "l-runners-empty");
   const back = (c) => (s.takenBack || []).filter((j) => j.class === c).length;
   fill("l-overflow", (s.overflow || []).map((o) => el("tr", { "data-class": o.class }, td(o.class), td(o.take, "num"), td(o.held, "num"), td(o.after || "-"), td(back(o.class), "num"))), "l-overflow-empty");
@@ -635,7 +642,7 @@ export function renderList(actions) {
     if (openJob === j.runner) {
       const box = el("div", {});
       rows.push(el("tr", { class: "detail" }, el("td", { colSpan: 8 }, box)));
-      loadHistory(j.runner, box);
+      loadHistory(j.runner, box, j.job);
     }
   }
   fill("l-recent", rows);
