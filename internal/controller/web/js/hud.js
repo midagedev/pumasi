@@ -1,6 +1,6 @@
 // The HUD and the list view: every fact the plant shows, as text, with the
 // command to type next to each problem. Agents read this; people click it.
-import { el, gib, mib, dur, clock, since, size, osBadge, parseReason, rgb, GiB, gb, gbn, cpus, ago, hostLoad, plainReason, levelWord, kindWord, expectText, isReady, aheadOf, overflowWords, readyLine, shownRatio, stepOf, cardGB, machineShare, moreProblems, problemLabel, attentionWords, restOf } from "./util.js";
+import { el, gib, mib, dur, clock, since, size, osBadge, parseReason, rgb, GiB, gb, gbn, cpus, ago, hostLoad, plainReason, levelWord, kindWord, expectText, isReady, aheadOf, overflowWords, readyLine, shownRatio, stepOf, cardGB, machineShare, moreProblems, problemLabel, attentionWords, restOf, markField, keepFields, putFields, clearFields } from "./util.js";
 import { classesOf } from "./world.js";
 
 const $ = (id) => document.getElementById(id);
@@ -274,6 +274,12 @@ export function renderMode() {
 // renderPanel draws the details of the selection. A poll (opts.poll) leaves the
 // panel alone while it is in use: a field being typed in, or the answer to a
 // write that did not go through (the CLI line to copy) still being read.
+// What the person changed in its fields (a rule half chosen, a name being
+// typed) is put back into the new drawing on a poll, focus and caret too:
+// a field loses focus on a click elsewhere, or in some browsers on a choice
+// in a list, and a poll then must not start it over.
+const panelBody = document.getElementById("panel-body");
+if (panelBody) { panelBody.addEventListener("input", markField); panelBody.addEventListener("change", markField); }
 export function renderPanel(sel, actions, opts = {}) {
   const panel = $("panel");
   if (!sel || !store.state) { panel.hidden = true; return; }
@@ -285,7 +291,11 @@ export function renderPanel(sel, actions, opts = {}) {
   const body = build(sel, actions);
   if (!body) { panel.hidden = true; return; }
   panel.hidden = false;
-  $("panel-body").replaceChildren(body);
+  const pb = $("panel-body");
+  // a poll redraws the same selection: keep what was being filled in, and where the panel was scrolled
+  const kept = opts.poll ? keepFields(pb, document.activeElement) : null, top = panel.scrollTop;
+  pb.replaceChildren(body);
+  if (kept) { putFields(pb, kept); panel.scrollTop = top; }
 }
 
 function build(sel, actions) {
@@ -491,9 +501,9 @@ function expediteBox(j, actions) {
 // token: asked for off loopback, after a write was refused for it, or when
 // one is kept already.
 function tokenField() {
-  const name = el("input", { type: "text", placeholder: "your name (optional, kept with the change)", value: writer(), maxlength: "32", "aria-label": "your name for the record" });
+  const name = el("input", { type: "text", name: "writer", placeholder: "your name (optional, kept with the change)", value: writer(), maxlength: "32", "aria-label": "your name for the record" });
   name.addEventListener("change", () => { try { localStorage.setItem("pumasi.user", name.value.trim()); } catch (e) { /* not kept */ } });
-  const inp = el("input", { type: "password", placeholder: "dashboardToken of the controller", value: token(), "aria-label": "token for writes" });
+  const inp = el("input", { type: "password", name: "token", placeholder: "dashboardToken of the controller", value: token(), "aria-label": "token for writes" });
   inp.addEventListener("change", () => { try { sessionStorage.setItem("pumasi.token", inp.value); } catch (e) { /* kept for this page only */ } });
   const tok = el("div", { class: "step", "data-token-field": "" }, inp, el("small", { text: "Writes from elsewhere, or to a dashboard open beyond loopback, need the config's dashboardToken (sent as Authorization: Bearer)." }));
   if (loopback && !tokenAsked && !token()) tok.style.display = "none"; // not hidden=: .step sets display
@@ -577,7 +587,7 @@ function ruleForm(box, actions) {
     const body = { match, level: fd.get("level") };
     if (fd.get("for")) body.for = fd.get("for");
     const r = await write("POST", "api/priority/rules", body);
-    if (r.ok) { box.replaceChildren(el("div", { class: "note", text: "rule added" })); actions.refresh(); }
+    if (r.ok) { f.reset(); clearFields(f); box.replaceChildren(el("div", { class: "note", text: "rule added" })); actions.refresh(); }
     else if (r.missing) {
       const yaml = "priority:\n  - {match: {" + Object.entries(match).map(([k, v]) => `${k}: ${/[*?[]/.test(v) ? JSON.stringify(v) : v}`).join(", ") + "}, level: " + body.level + "}";
       box.replaceChildren(el("div", { class: "note", text: "This controller has no rules API. Add it to pumasi.yaml: a running `pumasi up` reads the priority rules again within 10s." }), copyable(yaml, "pumasi.yaml", "the first rule that matches counts"));

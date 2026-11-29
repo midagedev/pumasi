@@ -58,6 +58,46 @@ export const mix = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(
 // status colours (ok green, waiting amber, failed red, offline grey) must win.
 export const CLASS_COLORS = ["#2fb3a8", "#e0a42e", "#8a6be0", "#e0644f", "#4aa3e8", "#8cc43f", "#d9609c", "#c9a86a", "#5fc4e0", "#b8b04a"].map(hex).map((c) => mix(c, [128, 134, 144], 0.38));
 
+// Fields the person is filling in outlive a redraw. A poll draws the panel
+// anew; markField (on input and change) flags a field as changed by hand,
+// keepFields takes those fields' values, caret and focus by id (else name),
+// and putFields puts them into the same fields of the new drawing. Fields
+// nobody touched take what the new drawing says.
+export function markField(ev) {
+  const f = ev && ev.target;
+  if (f && f.dataset && /^(INPUT|SELECT|TEXTAREA)$/.test(f.tagName || "")) f.dataset.edited = "1";
+}
+const fieldKey = (f) => f.id || f.name || "";
+export function keepFields(root, active) {
+  const kept = new Map();
+  if (!root) return kept;
+  for (const f of root.querySelectorAll("input, select, textarea")) {
+    if (!f.dataset || !f.dataset.edited || !fieldKey(f)) continue;
+    const caret = typeof f.selectionStart === "number" ? [f.selectionStart, f.selectionEnd] : null;
+    kept.set(fieldKey(f), { value: f.value, checked: !!f.checked, caret, focus: f === active });
+  }
+  return kept;
+}
+export function putFields(root, kept) {
+  if (!root || !kept || !kept.size) return;
+  for (const f of root.querySelectorAll("input, select, textarea")) {
+    const k = kept.get(fieldKey(f));
+    if (!k) continue;
+    if (f.type === "checkbox" || f.type === "radio") f.checked = k.checked;
+    else f.value = k.value;
+    f.dataset.edited = "1";
+    if (k.focus && f.focus) {
+      f.focus();
+      if (k.caret && f.setSelectionRange) try { f.setSelectionRange(k.caret[0], k.caret[1]); } catch (e) { /* not a text field */ }
+    }
+  }
+}
+// clearFields: the fields of a form that went through start again.
+export function clearFields(root) {
+  if (!root) return;
+  for (const f of root.querySelectorAll("input, select, textarea")) if (f.dataset) delete f.dataset.edited;
+}
+
 export function el(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
