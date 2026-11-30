@@ -345,6 +345,7 @@ addEventListener("keydown", (e) => {
 });
 
 // ---------------------------------------------------------------- toolbar
+let listReady = Promise.resolve();
 function setView(v) {
   ui.view = v;
   $("list").hidden = v !== "list";
@@ -355,7 +356,7 @@ function setView(v) {
   const q = new URLSearchParams(location.search);
   if (v === "list") q.set("view", "list"); else q.delete("view");
   history.replaceState(null, "", "?" + q.toString());
-  if (v === "list") { refresh(); refreshLines(true); }
+  if (v === "list") listReady = Promise.all([refresh(), refreshLines(true)]);
   else { view.resize(); dirty = true; }
 }
 function togglePrio() {
@@ -365,7 +366,8 @@ function togglePrio() {
   else if (ui.sel && ui.sel.kind === "priority") { ui.sel = null; select.current = null; renderPanel(null); }
   dirty = true;
 }
-$("index-runs").onclick = () => { setView("list"); $("l-lines").scrollIntoView({ block: "start" }); };
+// once the list has its rows, so the section is where it will stay
+$("index-runs").onclick = async () => { setView("list"); await listReady; $("l-lines").scrollIntoView({ block: "start" }); };
 $("view-map").onclick = () => setView("map");
 $("view-list").onclick = () => setView("list");
 $("prio").onclick = togglePrio;

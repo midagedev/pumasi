@@ -14,7 +14,7 @@ const svg = (tag, attrs = {}, ...kids) => {
 };
 
 // Sizes of a station box, folded (one row per run) and open.
-export const FOLDED = { w: 104, h: 18, gx: 22, gy: 4, entrance: 34 };
+export const FOLDED = { w: 116, h: 18, gx: 22, gy: 4, entrance: 34 };
 export const OPEN = { w: 164, h: 44, gx: 34, gy: 8, entrance: 70 };
 
 // lineLayout places a line's stations: a column per depth, in the order the
@@ -116,7 +116,7 @@ function drawLine(line, open, now, uid) {
       const sub = (s.jobs || []).length > 1 ? `${s.jobs.filter((j) => j.status === "completed").length}/${s.jobs.length} done` : WORD[s.status];
       kids.push(svg("text", { x: b.x + 10, y: b.y + 17, class: "name" }, clip(name, 22)),
         svg("text", { x: b.x + 10, y: b.y + 33, class: "sub" }, clip(sub + (j0 && j0.runner ? " · " + (j0.pumasi ? j0.host || "pumasi" : "not pumasi") : ""), 26)));
-    } else kids.push(svg("text", { x: b.x + 8, y: b.y + 13, class: "name" }, clip(name, 15)));
+    } else kids.push(svg("text", { x: b.x + 8, y: b.y + 13, class: "name" }, clip(name, 18)));
     const grp = svg("g", { class: `st st-${s.status}${off ? " off" : ""}`, "data-station": s.id }, kids);
     root.append(open && one ? svg("a", { href: one, target: "_blank", rel: "noopener" }, grp) : grp);
   }
