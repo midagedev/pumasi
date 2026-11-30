@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"regexp"
 	"strings"
@@ -102,5 +103,53 @@ func TestDashboardUnderASubPath(t *testing.T) {
 		if r, _ := get(u.String()); r.StatusCode != 200 {
 			t.Errorf("%s: %d", u.Path, r.StatusCode)
 		}
+	}
+}
+
+// Behind a host page's proxy on the same machine every request comes from
+// loopback: with a token set, the proxy's token is what lets a write
+// through, and the change is recorded as the user the proxy names.
+func TestWritesBehindAProxy(t *testing.T) {
+	const token = "0123456789abcdef0123"
+	r, _ := opsRig(t)
+	r.cfg.Dashboard, r.cfg.DashboardToken = "127.0.0.1:7420", token
+	ctl := httptest.NewServer(r.webHandler())
+	defer ctl.Close()
+	target, _ := url.Parse(ctl.URL)
+	proxy := func(send string) *httptest.Server {
+		rp := httputil.NewSingleHostReverseProxy(target)
+		d := rp.Director
+		rp.Director = func(q *http.Request) {
+			d(q)
+			q.Host = target.Host
+			q.Header.Set("X-Pumasi-Client", "web")
+			q.Header.Set("X-Pumasi-User", "alice")
+			if send != "" {
+				q.Header.Set("Authorization", "Bearer "+send)
+			}
+		}
+		mux := http.NewServeMux()
+		mux.Handle("/x/y/pumasi/", http.StripPrefix("/x/y/pumasi", rp))
+		return httptest.NewServer(mux)
+	}
+	mode := func(p *httptest.Server) (int, string) {
+		resp, err := http.Post(p.URL+"/x/y/pumasi/api/mode", "application/json", strings.NewReader(`{"name":"high-only","for":"30m"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	without := proxy("")
+	defer without.Close()
+	if code, body := mode(without); code != 401 || !strings.Contains(body, "from this machine too") {
+		t.Errorf("a proxy without the token: %d %s", code, body)
+	}
+	with := proxy(token)
+	defer with.Close()
+	code, body := mode(with)
+	if code != 200 || !strings.Contains(body, `"by":"web alice@127.0.0.1"`) {
+		t.Errorf("a proxy with the token: %d %s", code, body)
 	}
 }
