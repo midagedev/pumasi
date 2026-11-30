@@ -1,7 +1,7 @@
 // What the views work out from the state (src/lib/derive.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { jobKey, waitRows, whyText, waitCounts, resolve, jobRef, lineWhy, nearest, pressures, attentionCounts } from "../src/lib/derive.ts";
+import { jobKey, waitRows, whyText, waitCounts, resolve, jobRef, lineWhy, nearest, pressures, attentionCounts, untakenGroups, jobURL } from "../src/lib/derive.ts";
 import { message } from "../src/lib/i18n.ts";
 import type { State, WaitingJob } from "../src/lib/types.ts";
 
@@ -49,4 +49,15 @@ test("the List's heading counts problems, classes waiting and notes apart, in bo
   assert.equal(message("en", "att.problems", { n: 1 }), "1 problem");
   assert.equal(message("en", "att.waiting", { n: 2 }), "2 classes waiting");
   assert.equal(message("ko", "att.notes", { n: 3 }), "참고 3");
+});
+
+test("jobs waiting at GitHub group by the first class they may come to, the oldest group first; an older controller has none", () => {
+  const u = (cls: string, w: number, classes?: string[]) => ({ class: cls, classes, job: "j" + w, repo: "o/r", runId: 5, githubJobId: w, waitedSeconds: w });
+  const g = untakenGroups({ untaken: [u("light", 60, ["light", "light-mac"]), u("deploy", 9000), u("light", 600, ["light", "light-mac"])] });
+  assert.deepEqual(g.map((x) => [x.cls, x.js.length, x.longest, x.classes]), [["deploy", 1, 9000, ["deploy"]], ["light", 2, 600, ["light", "light-mac"]]]);
+  assert.deepEqual(untakenGroups({}), []);
+  assert.deepEqual(untakenGroups({ untaken: [] }), []);
+  assert.equal(jobURL({ repo: "o/r", runId: 5, githubJobId: 77 }), "https://github.com/o/r/actions/runs/5/job/77");
+  assert.equal(jobURL({ repo: "o/r", runId: 5 }), "https://github.com/o/r/actions/runs/5");
+  assert.equal(jobURL({ runId: 5 }), "");
 });

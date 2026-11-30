@@ -18,6 +18,9 @@
   });
   const waiting = $derived(s.waitingJobs || []);
   const oldest = $derived(Math.max(0, ...waiting.map((j) => j.waitedSeconds || 0)));
+  // jobs GitHub holds for an overflow class's labels that no runner took (a newer controller says)
+  const untaken = $derived(s.untaken || []);
+  const untakenOldest = $derived(Math.max(0, ...untaken.map((j) => j.waitedSeconds || 0)));
   const waitBy = $derived.by(() => {
     const m = new Map<string, number>();
     for (const j of waiting) m.set(j.class, (m.get(j.class) || 0) + 1);
@@ -41,14 +44,15 @@
     <div class="v"><b>{s.runners.length}</b><span>{t("sum.running", { n: s.runners.length, j: busy })}</span></div>
     <div class="bar flex">{#each byClass as [c, n] (c)}<i style="flex:{n};background:{colorOf(colors, c)}" title="{c} {n}"></i>{/each}</div>
   </div>
-  <div class="card" class:wait={waiting.length > 0}>
+  <div class="card" class:wait={waiting.length > 0 || untaken.length > 0}>
     <div class="k">{t("sum.waiting")}</div>
     {#if waiting.length}
       <div class="v"><b>{waiting.length}</b><span>{t("sum.oldest", { n: waiting.length, d: dur(oldest) })}</span></div>
-      <div class="sub">{#each waitBy as [c, n], i (c)}{i ? " · " : ""}<span class="sw" style="background:{colorOf(colors, c)}"></span>{c} {n}{/each}</div>
     {:else}
       <div class="v"><b>0</b><span>{t("sum.noneWaiting")}</span></div>
     {/if}
+    {#if untaken.length}<div class="sub gh" data-untaken={untaken.length}>{t("unt.card", { n: untaken.length, d: dur(untakenOldest) })}</div>{/if}
+    {#if waiting.length}<div class="sub">{#each waitBy as [c, n], i (c)}{i ? " · " : ""}<span class="sw" style="background:{colorOf(colors, c)}"></span>{c} {n}{/each}</div>{/if}
   </div>
   <div class="card">
     <div class="k">{t("sum.recent")}<span class="muted">{" · " + t("sum.recentOf", { n: done.length })}</span></div>
@@ -73,6 +77,7 @@
   .h-closed { background: var(--warn) !important; }
   .h-full { background: var(--run) !important; }
   .sub { font-size: var(--fs-s); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sub.gh { color: var(--warn); font-weight: 600; margin: -6px 0 4px; }
   .sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: 0; }
   .ticks { display: flex; gap: 2px; height: 14px; }
   .ticks i { flex: 1; max-width: 6px; border-radius: 1px; }

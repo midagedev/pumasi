@@ -2,8 +2,9 @@
   // Waiting: per class, a dot per job and a bar for the longest wait, the reason under it.
   import { data } from "../lib/data.svelte.ts";
   import { select } from "../lib/ui.svelte.ts";
-  import { t } from "../lib/i18n.svelte.ts";
-  import { dur } from "../lib/format.ts";
+  import { t, i18n } from "../lib/i18n.svelte.ts";
+  import { dur, clock } from "../lib/format.ts";
+  import { untakenGroups } from "../lib/derive.ts";
   import { colorOf } from "../lib/colors.ts";
   import type { WaitingJob } from "../lib/types.ts";
   import Section from "./Section.svelte";
@@ -16,7 +17,11 @@
     const reason = new Map((data.state!.waiting || []).map((w) => [w.class, w.reason || ""]));
     return [...m.entries()].map(([cls, js]) => ({ cls, js, longest: Math.max(...js.map((j) => j.waitedSeconds || 0)), reason: reason.get(cls) || js[0].reason || "", next: js.find((j) => j.expect) }));
   });
-  const scale = $derived(Math.max(60, ...groups.map((g) => g.longest)));
+  // the jobs GitHub holds for overflow classes' labels that no runner took: on the same scale
+  const gh = $derived(untakenGroups(data.state!));
+  const ghAt = $derived(data.state!.untakenAt);
+  const ghNote = $derived(data.state!.untakenNote || "");
+  const scale = $derived(Math.max(60, ...groups.map((g) => g.longest), ...gh.map((g) => g.longest)));
   const alert = $derived(data.state?.limits?.waitAlertSeconds || 600);
 </script>
 
@@ -37,7 +42,27 @@
       {/each}
     </div>
   {:else}
-    <p class="none">{t("sec.waiting.none")}</p>
+    <p class="none">{gh.length ? t("sec.waiting.noneHere") : t("sec.waiting.none")}</p>
+  {/if}
+  {#if gh.length || ghNote}
+    <div class="gh" id="untaken">
+      <h3>{t("unt.title")}{#if gh.length}<span class="n">{gh.reduce((a, g) => a + g.js.length, 0)}</span>{/if}{#if ghAt}<span class="muted at">{t("unt.asOf", { t: clock(ghAt, i18n.lang) })}</span>{/if}</h3>
+      <p class="muted ex">{t("unt.ex")}</p>
+      {#if ghNote}<p class="note">{ghNote}</p>{/if}
+      {#if gh.length}
+        <div class="list">
+          {#each gh as g (g.cls)}
+            <div class="grp" data-untaken-class={g.cls}>
+              <button type="button" class="cls pick" data-class={g.cls} onclick={() => select({ kind: "class", id: g.cls })}><span class="sw" style="background:{colorOf(colors, g.cls)}"></span>{g.cls}<span class="muted cnt">{g.js.length}</span></button>
+              <div class="dots">{#each g.js as j, i (i)}<i style="background:{colorOf(colors, g.cls)}" title="{j.job} · {dur(j.waitedSeconds)}"></i>{/each}</div>
+              <div class="bar"><i style="width:{(g.longest / scale) * 100}%" class:long={g.longest >= alert}></i></div>
+              <div class="d" class:warn={g.longest >= alert}>{dur(g.longest)}</div>
+              <div class="why muted">{g.js[0].job || ""}{g.js.length > 1 ? " · " + t("wait.more", { n: g.js.length - 1 }) : ""}{" — " + t("unt.may", { c: g.classes.join(", ") })}</div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </div>
   {/if}
 </Section>
 
@@ -57,5 +82,12 @@
   .why { grid-column: 1 / -1; font-size: var(--fs-s); }
   .eta { color: var(--ok); }
   .none { margin: 0; color: var(--muted); }
+  .gh { margin-top: 18px; }
+  .gh h3 { font-size: var(--fs-m); font-weight: 600; margin: 0 0 2px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .gh h3 .n { color: var(--warn); }
+  .gh h3 .at { font-size: var(--fs-s); font-weight: 400; }
+  .gh .ex { font-size: var(--fs-s); margin: 0 0 8px; }
+  .gh .note { font-size: var(--fs-s); margin: 0 0 8px; border-left: 3px solid var(--warn); padding-left: 8px; }
+  .cnt { margin-left: 6px; font-weight: 400; }
   @media (max-width: 640px) { .grp { grid-template-columns: 1fr auto; } .dots { grid-column: 1 / -1; } .bar { grid-column: 1; } }
 </style>

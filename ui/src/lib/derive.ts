@@ -4,7 +4,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { plainReason, parseReason, ago, shownRatio, stepOf, GiB, aheadMay, orList, gb } from "../legacy/util.js";
 import { classesOf } from "../legacy/world.js";
-import type { State, WaitingJob, Incident, FinishedJob } from "./types.ts";
+import type { State, WaitingJob, Incident, FinishedJob, UntakenJob } from "./types.ts";
 
 /** jobKey: pumasi's id first; it stays the same when GitHub's id of the job becomes known. */
 export const jobKey = (j: { id?: string; githubJobId?: number; class?: string; runId?: number; job?: string }) =>
@@ -182,3 +182,16 @@ export function attentionCounts(findings: { level: string }[]): { problems: numb
   const k = (l: string) => (findings || []).filter((f) => f.level === l).length;
   return { problems: k("problem"), waiting: k("wait"), notes: k("note") };
 }
+
+/** untakenGroups: the jobs waiting at GitHub, by the first class they may come to, oldest group first. */
+export function untakenGroups(s: { untaken?: UntakenJob[] }): { cls: string; js: UntakenJob[]; longest: number; classes: string[] }[] {
+  const m = new Map<string, UntakenJob[]>();
+  for (const j of s.untaken || []) m.set(j.class, [...(m.get(j.class) || []), j]);
+  return [...m.entries()]
+    .map(([cls, js]) => ({ cls, js, longest: Math.max(0, ...js.map((j) => j.waitedSeconds || 0)), classes: [...new Set(js.flatMap((j) => (j.classes && j.classes.length ? j.classes : [j.class])))] }))
+    .sort((a, b) => b.longest - a.longest);
+}
+
+/** jobURL: a job on GitHub, from its repository, run and job id ("" when one is missing). */
+export const jobURL = (j: { repo?: string; runId?: number; githubJobId?: number }): string =>
+  j.repo && j.runId ? `https://github.com/${j.repo}/actions/runs/${j.runId}` + (j.githubJobId ? `/job/${j.githubJobId}` : "") : "";

@@ -18,7 +18,7 @@
     const all = [...(s.recentIncidents || []).map((i) => [i, false] as const), ...s.incidents.map((i) => [i, true] as const)];
     const ticks = all.filter(([i]) => new Date(i.openedAt).getTime() >= t0).map(([i, open]) => ({
       i, x: Math.min(W - 2, ((new Date(i.openedAt).getTime() - t0) / (t1 - t0)) * W),
-      col: open ? "#ff5252" : /restart|recovered/.test(i.kind) ? "#8f9cab" : i.kind === "job-waiting" ? "#f0b429" : "#ff8a65",
+      col: open ? "#ff5252" : /restart|recovered/.test(i.kind) ? "#8f9cab" : i.kind === "job-waiting" || i.kind === "job-untaken" ? "#f0b429" : "#ff8a65",
     }));
     return { d, max, ticks, n: all.length };
   });

@@ -451,7 +451,7 @@ const plainNote = (n) => (/^(down|unreach)/.test(n) ? "offline" : n);
 export const levelWord = (j) => (j.expedited ? "expedited" : j.level === "expedite" ? "with expedited" : j.level === "high" ? "high" : j.level === "low" ? "low" : "");
 
 // Problem kinds as headings.
-export const kindWord = (k) => ({ "host-unreachable": "host offline", "job-waiting": "waiting too long", "out-of-memory": "out of memory", "runner-died": "runner died", "disk-low": "disk almost full", "agent-restarted": "agent restarted" })[k] || String(k || "").replace(/-/g, " ");
+export const kindWord = (k) => ({ "host-unreachable": "host offline", "job-waiting": "waiting too long", "job-untaken": "waiting at GitHub", "out-of-memory": "out of memory", "runner-died": "runner died", "disk-low": "disk almost full", "agent-restarted": "agent restarted" })[k] || String(k || "").replace(/-/g, " ");
 
 // The words of the List and the header, one meaning each, as /api/explain's
 // levels have them. A problem is something wrong now that needs someone (an

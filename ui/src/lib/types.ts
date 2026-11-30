@@ -140,6 +140,20 @@ export interface TakenBack {
   leftAt?: string;
 }
 
+/** A job GitHub holds for an overflow class's labels that no runner has
+ * taken (pumasi does not hold it: no id, reason, place or expected start). */
+export interface UntakenJob {
+  class: string;
+  classes?: string[];
+  labels?: string[];
+  repo?: string;
+  workflow?: string;
+  job?: string;
+  runId?: number;
+  githubJobId?: number;
+  waitedSeconds?: number;
+}
+
 export interface Mode {
   name: string;
   until?: string | null;
@@ -158,6 +172,12 @@ export interface State {
   waitingJobs?: WaitingJob[];
   mode?: Mode;
   takenBack?: TakenBack[];
+  /** absent on a controller older than the field; [] when none */
+  untaken?: UntakenJob[];
+  /** when GitHub last answered in full; absent when never asked */
+  untakenAt?: string;
+  /** why the answer is not fresh, or what it leaves out */
+  untakenNote?: string;
   sizes?: Size[];
   classes?: ClassInfo[];
   url?: string;

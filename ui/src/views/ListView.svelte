@@ -5,7 +5,7 @@
   import { select } from "../lib/ui.svelte.ts";
   import { t, i18n, kindName } from "../lib/i18n.svelte.ts";
   import { clock } from "../lib/format.ts";
-  import { waitRows, whyText, jobKey, pressures, nearest, short, ciModel } from "../lib/derive.ts";
+  import { waitRows, whyText, jobKey, pressures, nearest, short, ciModel, jobURL } from "../lib/derive.ts";
   import { hostLoad, cpus, gb, cardGB, GiB, dur, ago, since, machineShare, restOf, isReady, aheadOf, aheadJobs, expectText } from "../legacy/util.js";
   import { ZC, hostWord, resWord, runnerWord, attention } from "../panel/parts.ts";
   import FindingCard from "../components/FindingCard.svelte";
@@ -23,6 +23,9 @@
   const tone = (L: any) => (L.tone === "ok" ? "muted" : L.tone === "ready" ? "ready" : L.tone === "bad" ? "bad" : "warn");
   const seg = (p: any) => [[p.held + p.kept, ZC.held], [p.give, ZC.give], [p.other, ZC.others], [p.free, ZC.free]].map(([v, c]) => ({ w: p.lend ? (100 * (v as number)) / p.lend : 0, c }));
   const back = (c: string) => (s.takenBack || []).filter((j) => j.class === c).length;
+  // jobs GitHub holds for overflow classes' labels that no runner took (absent on an older controller)
+  const untaken = $derived(s.untaken || []);
+  const ghOf = (c: string) => untaken.filter((j) => j.class === c).length;
   const done = $derived(data.jobs.filter((j) => j.job || j.startedAt));
   let showAll = $state(false);
   let openJob = $state("");
@@ -51,6 +54,23 @@
           </tr>{/each}</tbody></table></div>
     {:else}<p class="empty">{t("ls.noWaiting")}</p>{/if}
   </section>
+
+  {#if untaken.length || s.untakenNote || s.untakenAt}
+    <section id="l-untaken"><h2>{t("unt.list")} <small>{t("unt.listSub") + (s.untakenAt ? " · " + t("unt.asOf", { t: clock(s.untakenAt, i18n.lang) }) : "")}</small></h2>
+      <p class="note">{t("unt.ex")}</p>
+      {#if s.untakenNote}<p class="note warnote">{s.untakenNote}</p>{/if}
+      {#if untaken.length}
+        <div class="scroll"><table id="l-untaken-jobs"><thead><tr><th>{t("ls.job")}</th><th>{t("ls.workflow")}</th><th class="opt">{t("unt.labels")}</th><th>{t("unt.classes")}</th><th class="num">{t("ls.waited")}</th><th></th></tr></thead>
+          <tbody>{#each untaken as j, i (i)}
+            {@const u = jobURL(j)}
+            <tr class="plain" data-job-id={j.githubJobId || undefined} data-run-id={j.runId} data-class={j.class}>
+              <td>{j.job || "-"}</td><td class="muted">{j.workflow || "-"}</td><td class="opt muted">{(j.labels || []).join(", ") || "-"}</td>
+              <td>{(j.classes && j.classes.length ? j.classes : [j.class]).join(", ")}</td><td class="num">{ago(j.waitedSeconds || 0)}</td>
+              <td>{#if u}<a href={u} target="_blank" rel="noopener noreferrer">{t("unt.open")}</a>{/if}</td>
+            </tr>{/each}</tbody></table></div>
+      {:else}<p class="empty">{t("unt.none")}</p>{/if}
+    </section>
+  {/if}
 
   <div id="l-lines"><Lines /></div>
 
@@ -88,8 +108,8 @@
 
   <section><h2>{t("ls.overflow")} <small>{t("ls.overflowSub")}</small></h2>
     {#if (s.overflow || []).length}
-      <div class="scroll"><table id="l-overflow"><thead><tr><th>{t("ls.class")}</th><th class="num">{t("ls.roomFor")}</th><th class="num">{t("ls.has")}</th><th>{t("ls.onlyAfter")}</th><th class="num">{t("ls.back")}</th></tr></thead>
-        <tbody>{#each s.overflow || [] as o (o.class)}<tr data-class={o.class} onclick={() => select({ kind: "class", id: o.class })}><td>{o.class}</td><td class="num">{o.take}</td><td class="num">{o.held}</td><td>{o.after || "-"}</td><td class="num">{back(o.class)}</td></tr>{/each}</tbody></table></div>
+      <div class="scroll"><table id="l-overflow"><thead><tr><th>{t("ls.class")}</th><th class="num">{t("ls.roomFor")}</th><th class="num">{t("ls.has")}</th><th>{t("ls.onlyAfter")}</th><th class="num">{t("ls.back")}</th>{#if s.untaken !== undefined}<th class="num">{t("ovf.github")}</th>{/if}</tr></thead>
+        <tbody>{#each s.overflow || [] as o (o.class)}<tr data-class={o.class} onclick={() => select({ kind: "class", id: o.class })}><td>{o.class}</td><td class="num">{o.take}</td><td class="num">{o.held}</td><td>{o.after || "-"}</td><td class="num">{back(o.class)}</td>{#if s.untaken !== undefined}<td class="num" class:warn={ghOf(o.class) > 0}>{ghOf(o.class)}</td>{/if}</tr>{/each}</tbody></table></div>
     {:else}<p class="empty">{t("ls.noOverflow")}</p>{/if}
   </section>
 
@@ -146,6 +166,9 @@
   td.ready { color: var(--ready); }
   .eta { color: var(--ok); font-size: 12px; }
   .empty { color: var(--muted); margin: 0; }
+  tr.plain { cursor: default; }
+  .warnote { border-left: 3px solid var(--warn); padding-left: 8px; }
+  td.warn { color: var(--warn); font-weight: 600; }
   .link { border: 0; background: none; color: var(--muted); text-decoration: underline; padding: 0; margin-top: 6px; }
   .mbar { display: inline-flex; width: 120px; height: 8px; vertical-align: middle; margin-right: 8px; border-radius: 2px; overflow: hidden; background: var(--code); }
   .mbar i { display: block; height: 100%; }
