@@ -2,6 +2,7 @@
   // Hosts: one stacked bar per machine for memory and one for cores: runners by
   // class, the machine's other use, its reserve, what is free.
   import { data } from "../lib/data.svelte.ts";
+  import { select } from "../lib/ui.svelte.ts";
   import { t } from "../lib/i18n.svelte.ts";
   import { gb, cores, dur } from "../lib/format.ts";
   import { hostState, memParts, cpuParts, type Part } from "../lib/hosts.ts";
@@ -40,7 +41,7 @@
       {@const cfree = C.parts.find((p) => p.key === "free")!.v}
       <div class="host">
         <div class="hd">
-          <b>{h.name}</b>
+          <button type="button" class="pick" data-host={h.name} onclick={() => select({ kind: "host", id: h.name })}><b>{h.name}</b></button>
           <span class="st st-{st}">{stateWord(h)}</span>
           <span class="muted">{t("host.runners", { n: h.runners })} · {h.kind} · {h.os}</span>
           {#if press(h).length}<span class="muted">{t("host.pressure")}{#each press(h) as p, i (p.text)}{(i ? " · " : " ")}<span class:warn={p.over}>{p.text}</span>{/each}</span>{/if}

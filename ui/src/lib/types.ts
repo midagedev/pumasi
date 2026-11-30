@@ -26,6 +26,9 @@ export interface Host {
   diskFreePct?: number | null;
   seenSeconds?: number | null;
   lastDrop?: string;
+  agent?: string;
+  rttMs?: number;
+  diskPath?: string;
 }
 
 export interface Runner {
@@ -42,12 +45,19 @@ export interface Runner {
   heldCpus?: number;
   heldMem?: number;
   ahead?: string;
+  givesWay?: boolean;
+  estRuns?: number;
+  watched?: boolean;
+  memLimit?: number;
+  slot?: string;
 }
 
 export interface Expect {
   inSeconds: number;
   host?: string;
   after?: string;
+  afterRunner?: string;
+  afterWith?: number;
 }
 
 export interface WaitingJob {
@@ -63,6 +73,8 @@ export interface WaitingJob {
   level?: string;
   expedited?: boolean;
   expect?: Expect;
+  githubJobId?: number;
+  ranked?: string;
 }
 
 export interface Waiting {
@@ -116,6 +128,10 @@ export interface ClassInfo {
   after?: string;
   cpus?: number;
   memory?: number;
+  docker?: string;
+  limitMem?: number;
+  reserve?: number;
+  maxDurationSeconds?: number;
 }
 
 export interface TakenBack {
@@ -176,6 +192,8 @@ export interface FinishedJob {
   memWorkPeak?: number;
   estMem?: number;
   oomKills?: number;
+  cpuSec?: number;
+  exitCode?: number | null;
 }
 
 export interface Series {
@@ -190,8 +208,19 @@ export interface Finding {
   kind: string;
   subject?: string;
   class?: string;
+  host?: string;
+  runner?: string;
+  job?: string;
   text: string;
-  next?: { run?: string; key?: string; why?: string }[];
+  next?: Step[];
+}
+
+/** Step: a finding's next step: a command to run, or a config key to set, where and why. */
+export interface Step {
+  run?: string;
+  config?: string;
+  where?: string;
+  why?: string;
 }
 
 export interface StationJob {

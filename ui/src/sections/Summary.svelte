@@ -4,6 +4,7 @@
   import { t } from "../lib/i18n.svelte.ts";
   import { dur } from "../lib/format.ts";
   import { hostState } from "../lib/hosts.ts";
+  import { resWord } from "../panel/parts.ts";
   import { colorOf } from "../lib/colors.ts";
   let { colors }: { colors: Record<string, string> } = $props();
 
@@ -52,7 +53,7 @@
   <div class="card">
     <div class="k">{t("sum.recent")}<span class="muted">{" · " + t("sum.recentOf", { n: done.length })}</span></div>
     <div class="v"><b>{ok}</b><span>{t("sum.okFailed", { bad })}</span></div>
-    <div class="ticks">{#each done as j, i (i)}<i class="t-{tone(j.result, j.oomKills)}" title="{j.job} · {j.result || j.state}"></i>{/each}</div>
+    <div class="ticks">{#each done as j, i (i)}<i class="t-{tone(j.result, j.oomKills)}" title="{j.job} · {j.result || j.oomKills ? resWord(j.result, j.oomKills) : j.state}"></i>{/each}</div>
   </div>
 </div>
 

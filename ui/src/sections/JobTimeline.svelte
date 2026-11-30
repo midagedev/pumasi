@@ -26,7 +26,7 @@
   const resWord = (r: string, oom?: number) => ((oom || 0) > 0 ? t("res.oom") : r === "succeeded" ? t("res.succeeded") : r === "failed" ? t("res.failed") : r === "canceled" ? t("res.canceled") : r || t("res.other"));
 </script>
 
-<Section id="timeline" title={t("sec.timeline")} explain={t("sec.timeline.ex")}>
+<Section id="jobtimeline" title={t("sec.timeline")} explain={t("sec.timeline.ex")}>
   {#if rows.length}
     <div class="box">
       <div class="keys">

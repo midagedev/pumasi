@@ -1,6 +1,7 @@
 <script lang="ts">
   // Waiting: per class, a dot per job and a bar for the longest wait, the reason under it.
   import { data } from "../lib/data.svelte.ts";
+  import { select } from "../lib/ui.svelte.ts";
   import { t } from "../lib/i18n.svelte.ts";
   import { dur } from "../lib/format.ts";
   import { colorOf } from "../lib/colors.ts";
@@ -24,7 +25,7 @@
     <div class="list">
       {#each groups as g (g.cls)}
         <div class="grp">
-          <div class="cls"><span class="sw" style="background:{colorOf(colors, g.cls)}"></span>{g.cls}</div>
+          <button type="button" class="cls pick" data-class={g.cls} onclick={() => select({ kind: "class", id: g.cls })}><span class="sw" style="background:{colorOf(colors, g.cls)}"></span>{g.cls}</button>
           <div class="dots">{#each g.js as j (j.id)}<i style="background:{colorOf(colors, g.cls)}" class:exp={j.expedited} title="{j.job} · {dur(j.waitedSeconds)}"></i>{/each}</div>
           <div class="bar"><i style="width:{(g.longest / scale) * 100}%" class:long={g.longest >= alert}></i></div>
           <div class="d" class:warn={g.longest >= alert}>{dur(g.longest)}</div>
