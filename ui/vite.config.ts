@@ -6,8 +6,8 @@ import { dirname, join } from "node:path";
 import { stamp } from "./scripts/stamp.ts";
 
 const root = dirname(fileURLToPath(import.meta.url));
-// The bundle goes where go:embed serves it: the binary serves it at /next/.
-const outDir = join(root, "..", "internal", "controller", "web", "next");
+// The bundle goes where go:embed serves it: the binary serves web/app at /.
+const outDir = join(root, "..", "internal", "controller", "web", "app");
 
 // source.txt: the hash of the sources this bundle was built from.
 const stampPlugin = (): Plugin => ({
@@ -19,7 +19,7 @@ const stampPlugin = (): Plugin => ({
 });
 
 export default defineConfig({
-  base: "./", // relative: a sub-path mount and /next/ both work
+  base: "./", // relative: a host page may mount it under a path of its own
   plugins: [svelte(), stampPlugin()],
   build: {
     outDir,

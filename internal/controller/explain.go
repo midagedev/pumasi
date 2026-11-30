@@ -530,7 +530,7 @@ func countList(by map[string]int) string {
 // job whose name more than one job has in sight says which one: where it
 // runs, and how long it has, when its host runs more than one. When that
 // job's end alone does not make the room, it says that others ending there
-// before it do too. The dashboard says the same (web/js/util.js expectText).
+// before it do too. The dashboard says the same (ui/src/legacy/util.js expectText).
 func (e JobExpect) Text(self string, runners []RunnerState, waiting []JobWait) string {
 	var in string
 	switch s := e.InSeconds; {

@@ -1,5 +1,5 @@
 // The stamp: a hash of the dashboard's sources, written beside the bundle
-// as source.txt. A Go test (internal/controller/next_test.go) hashes the
+// as source.txt. A Go test (internal/controller/app_test.go) hashes the
 // sources the same way and fails when they changed but the bundle was not
 // built again: people build pumasi with Go alone, from the committed bundle.
 //

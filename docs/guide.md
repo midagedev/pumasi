@@ -330,7 +330,7 @@ From the measurements of the jobs pumasi ran (time, CPU, memory, commit, steps),
 
 ## Dashboard
 
-`pumasi up` also serves a web page on loopback (`pumasi open`). It shows problems · hosts · runners · waiting jobs and their reasons · the last 50 jobs (wait and run time, cpu-seconds, peak memory, end of log) · the 24-hour history on one screen.
+`pumasi up` also serves a web page on loopback (`pumasi open`). It shows problems · hosts · runners · waiting jobs and their reasons · the last 50 jobs (wait and run time, cpu-seconds, peak memory, end of log) · the 24-hour history, in three views: **Overview** (the default, the controller read top to bottom), **Map** (the plant below) and **List** (the same facts as tables). It speaks English and Korean (the button, or `?lang=ko`); what the controller itself writes (wait reasons, problems, the commands' explanations) stays English. The page before this one stays at `/classic/` for one release.
 The address is a free loopback port by default; to let other tools read it, fix it with `dashboard: 127.0.0.1:7420` in the config.
 **It doesn't ask who is reading**, so keep it on loopback, and to look from elsewhere put an ssh tunnel or an authenticating proxy in front.
 
@@ -359,7 +359,7 @@ The full video (59 seconds, in close-ups: why each job waits and when it starts,
 | Alarm board top right · 24h strip at the bottom | Open problems · 24 hours of waits and problems |
 
 Clicking anything shows its facts on the right, with the `pumasi` command to type for that problem (with a copy button). **List** shows the same facts as tables, and **Explain** shows the text of `/api/explain`.
-Open directly by address: `?host=<name>` · `?class=<name>` · `?runner=<name>` · `?job=<pumasi job id, run id or GitHub job id>` · `?view=list` · `?view=priority` · `?panel=explain`. Elements carry `data-host` · `data-class` · `data-job-id`, so browser-driving tools can pick them out.
+Open directly by address: `?host=<name>` · `?class=<name>` · `?runner=<name>` · `?job=<pumasi job id, run id or GitHub job id>` · `?view=map` · `?view=list` · `?view=priority` · `?panel=explain`. Elements carry `data-host` · `data-class` · `data-job-id`, so browser-driving tools can pick them out.
 **Priority** overlays the line's order and its reasons as numbers on the map. Moving one job forward · taking only high jobs for a while · adding rules are done on the screen only when the controller announces that API (`priority` in `api` of `/api/state`); otherwise it shows the command that does the same, or the line to add to `pumasi.yaml`.
 Writes from the screen follow the rules above as well: they are recorded as `web <address>` (`web <name>@<address>` if the name field is filled), and where a token is needed (a screen opened from outside loopback, or after getting a 401) a token field opens. The token is kept only in that tab (sessionStorage).
 
@@ -370,9 +370,9 @@ Writes from the screen follow the rules above as well: they are recorded as `web
 
 **Inside another page.** An internal portal can show the dashboard whole, behind its own login: proxy every path under a sub-path of its own (pages, `api/` reads and writes alike) and frame it.
 
-- Every path the page asks for is relative (`app.css`, `js/main.js`, `api/state`), so a mount under `/tools/ci/pumasi/` works as is. Mount it with the trailing slash, and redirect the path without one to it: from `/tools/ci/pumasi` the relative paths would resolve one level up.
+- Every path the page asks for is relative (`assets/…`, `api/state`; `/classic/` asks for its `api/` beside it, the same API), so a mount under `/tools/ci/pumasi/` works as is. Mount it with the trailing slash, and redirect the path without one to it: from `/tools/ci/pumasi` the relative paths would resolve one level up.
 - The proxy sets, on every request it forwards: `X-Pumasi-Client: web`, `X-Pumasi-User: <the signed-in user>` (writes are recorded as `web <user>@<address>`), and `Authorization: Bearer <dashboardToken>`. Set `dashboardToken:` in the controller's config: the proxy runs on some machine whose requests arrive as one address, often loopback, so the token is what keeps a write from anyone who reaches the dashboard some other way. Keep the token on the proxy's side; the browser never needs it.
-- `?embed=1` drops the pumasi brand and the bar's shadow and keeps the rest (Map/List, Priority, Mode, Explain, Motion, Theme). The write panels then ask neither for a name nor for a token (the proxy sets both and drops what the browser sends); if a write still gets 401, the panel shows the controller's error text. `?theme=dark` or `?theme=light` sets the first theme (the Theme button still switches, and keeps the choice in the address). The page keeps its query (`embed`, `theme`, `view`, `at` …) as it changes view or selection.
+- `?embed=1` drops the pumasi brand and the bar's shadow and keeps the rest (Overview/Map/List, Priority, Mode, Explain, Motion, Theme, language). The write panels then ask neither for a name nor for a token (the proxy sets both and drops what the browser sends); if a write still gets 401, the panel shows the controller's error text. `?theme=dark` or `?theme=light` sets the first theme (the Theme button still switches, and keeps the choice in the address). The page keeps its query (`embed`, `theme`, `view`, `at` …) as it changes view or selection.
 - The page is sent with `Content-Security-Policy: frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`: a page of the same origin, which a portal proxying it under its own name is, may frame it, and a page of another site may not lay its own buttons over it. To frame it from another origin, the proxy must replace those two headers.
 
 | Path | Content |

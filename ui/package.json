@@ -2,7 +2,7 @@
   "name": "pumasi-ui",
   "private": true,
   "type": "module",
-  "description": "The pumasi dashboard (Svelte). `npm run build` writes internal/controller/web/next, which the binary embeds.",
+  "description": "The pumasi dashboard (Svelte). `npm run build` writes internal/controller/web/app, which the binary embeds and serves at /.",
   "scripts": {
     "dev": "vite",
     "build": "vite build",

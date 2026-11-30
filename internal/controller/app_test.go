@@ -18,11 +18,11 @@ import (
 	"testing"
 )
 
-// The Overview (ui/, Svelte) is built into web/next and that build is
+// The page (ui/, Svelte) is built into web/app and that build is
 // committed: people build pumasi with Go alone. The build writes a hash of
-// ui/'s sources as web/next/source.txt (ui/scripts/stamp.ts); this hashes
+// ui/'s sources as web/app/source.txt (ui/scripts/stamp.ts); this hashes
 // them the same way, so a change to ui/ without `make ui` fails here.
-func TestOverviewBundleIsBuiltFromTheSources(t *testing.T) {
+func TestPageIsBuiltFromTheSources(t *testing.T) {
 	root := filepath.Join("..", "..", "ui")
 	var files []string
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -55,20 +55,20 @@ func TestOverviewBundleIsBuiltFromTheSources(t *testing.T) {
 		fmt.Fprintf(all, "%s\n%s\n", f, hex.EncodeToString(sum[:]))
 	}
 	want := hex.EncodeToString(all.Sum(nil))
-	got, err := fs.ReadFile(webFiles, "web/next/source.txt")
+	got, err := fs.ReadFile(webFiles, "web/app/source.txt")
 	if err != nil {
-		t.Fatal("web/next/source.txt: ", err, " (run `make ui`)")
+		t.Fatal("web/app/source.txt: ", err, " (run `make ui`)")
 	}
 	if strings.TrimSpace(string(got)) != want {
-		t.Fatalf("web/next was built from other sources than ui/ has now: run `make ui` and commit web/next")
+		t.Fatalf("web/app was built from other sources than ui/ has now: run `make ui` and commit web/app")
 	}
 }
 
 // The bundle's file names stay within what a host's proxy lets through, and
-// the Overview works under a host page's sub-path like the dashboard does.
-func TestOverviewUnderASubPath(t *testing.T) {
+// the page works under a host page's sub-path, its links to the classic page too.
+func TestPageUnderASubPath(t *testing.T) {
 	names := regexp.MustCompile(`^[A-Za-z0-9._~/-]+$`)
-	fs.WalkDir(webFiles, "web/next", func(p string, d fs.DirEntry, err error) error {
+	fs.WalkDir(webFiles, "web/app", func(p string, d fs.DirEntry, err error) error {
 		if err == nil && !names.MatchString(p) {
 			t.Errorf("bundle file %q: a name outside [A-Za-z0-9._~/-]", p)
 		}
@@ -88,10 +88,10 @@ func TestOverviewUnderASubPath(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(b)
 	}
-	base, _ := url.Parse(srv.URL + prefix + "/next/?embed=1&lang=ko")
+	base, _ := url.Parse(srv.URL + prefix + "/?embed=1&lang=ko")
 	code, page := get(base.String())
 	if code != 200 || !strings.Contains(page, `<div id="app">`) {
-		t.Fatalf("/next/ under %s: %d", prefix, code)
+		t.Fatalf("/ under %s: %d", prefix, code)
 	}
 	refs := regexp.MustCompile(`(?:href|src|content)="(\.[^"#]*)"`).FindAllStringSubmatch(page, -1)
 	if len(refs) < 3 {

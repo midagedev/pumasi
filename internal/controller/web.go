@@ -12,9 +12,9 @@ import (
 	"github.com/midagedev/pumasi/internal/ledger"
 )
 
-// The dashboard: static files, nothing fetched from elsewhere. web/classic
-// is the page at / (and at /classic/); web/next is the page that replaces
-// it, built from ui/ and committed, at /next/ until it does.
+// The dashboard: static files, nothing fetched from elsewhere. web/app is
+// the page at / (built from ui/ and committed, so a build needs Go alone);
+// web/classic is the dashboard before it, at /classic/ for one release.
 //
 //go:embed web
 var webFiles embed.FS
@@ -58,11 +58,10 @@ func webMux(src func(*http.Request) dashSource) *http.ServeMux {
 			h.ServeHTTP(w, r)
 		})
 	}
+	app, _ := fs.Sub(webFiles, "web/app")
 	classic, _ := fs.Sub(webFiles, "web/classic")
-	next, _ := fs.Sub(webFiles, "web/next")
-	mux.Handle("GET /", page(http.FileServerFS(classic)))
+	mux.Handle("GET /", page(http.FileServerFS(app)))
 	mux.Handle("GET /classic/", page(http.StripPrefix("/classic", http.FileServerFS(classic))))
-	mux.Handle("GET /next/", page(http.StripPrefix("/next", http.FileServerFS(next))))
 	// the classic page asks for api/… beside itself: the same API, each
 	// method on its own (a pattern for every method would clash with GET /)
 	for _, m := range []string{"GET", "POST", "DELETE"} {
