@@ -358,3 +358,42 @@ func TestRunJobs(t *testing.T) {
 		t.Fatalf("after: %+v", got)
 	}
 }
+
+// Two runners started ahead for package (arm64) and package (amd64): GitHub
+// hands the first to listen the amd64 job. Its wait is that job's, counted
+// from when that job was first seen, and the arm64 job still waits.
+func TestWaitIsTheJobTheRunnerGot(t *testing.T) {
+	l, err := Open(filepath.Join(t.TempDir(), "l.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	t0 := time.Date(2026, 11, 29, 1, 0, 0, 0, time.UTC)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	arm := Job{ID: "arm", Class: "release", Repo: "o/r", RunID: 9, Name: "package (arm64)"}
+	amd := Job{ID: "amd", Class: "release", Repo: "o/r", RunID: 9, Name: "package (amd64)"}
+	must(l.InsertRunner("r-arm", "release", "linux/docker", "h1", t0, size.Estimate{}))
+	must(l.AddDecision(t0, "release", "h1", "start", "r-arm", "ahead: package (arm64) expected in ~5s, when release-check ends (1 of 1 expected)"))
+	must(l.MarkListening("r-arm", t0.Add(4*time.Second), 4000))
+	must(l.UpsertDemand(amd, t0.Add(5*time.Second)))
+	must(l.UpsertDemand(arm, t0.Add(7*time.Second)))
+	_, err = l.JobStarted("r-arm", amd, t0.Add(8*time.Second))
+	must(err)
+	must(l.JobCompleted("r-arm", amd, "succeeded", t0.Add(time.Minute)))
+	must(l.MarkRemoved("r-arm", t0.Add(time.Minute)))
+	js, err := l.RecentJobs(5)
+	must(err)
+	if len(js) != 1 || js[0].Job != "package (amd64)" || js[0].WaitSec < 2.9 || js[0].WaitSec > 3.1 {
+		t.Fatalf("recent jobs %+v, want package (amd64) that waited 3s", js)
+	}
+	open, err := l.OpenDemand()
+	must(err)
+	if len(open) != 1 || open[0].JobID != "arm" {
+		t.Fatalf("open demand %+v, want the arm64 job still waiting", open)
+	}
+}

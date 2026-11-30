@@ -1,10 +1,12 @@
 package controller
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/midagedev/pumasi/internal/config"
 	"github.com/midagedev/pumasi/internal/ledger"
 	"github.com/midagedev/pumasi/internal/size"
 )
@@ -61,5 +63,41 @@ func TestSnapshotExpectsTheJobThatFollows(t *testing.T) {
 	e2e("ec", 3, now)
 	if s := r.decideSnapshot(now, nil); s.Classes[1].Soon != 0 {
 		t.Fatalf("after it came: %+v", s.Classes[1])
+	}
+}
+
+// A runner started ahead is ahead only while it listens with no job: once it
+// runs one (seen working before GitHub names the job) it is not, so the
+// dashboard does not go on naming the job its start counted.
+func TestStateAheadOnlyWhileNoJobRuns(t *testing.T) {
+	l, err := ledger.Open(filepath.Join(t.TempDir(), "l.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	now := time.Date(2026, 11, 29, 1, 0, 0, 0, time.UTC)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, r := range []struct{ name, job string }{{"r-arm", "package (arm64)"}, {"r-amd", "package (amd64)"}} {
+		must(l.InsertRunner(r.name, "release", "linux/docker", "h1", now.Add(-20*time.Second), size.Estimate{CPUs: 1, MemBytes: 1 << 30}))
+		must(l.AddDecision(now.Add(-20*time.Second), "release", "h1", "start", r.name, "ahead: "+r.job+" expected in ~5s, when release-check ends (1 of 2 expected), holds 1.0cpu/1.0G of the free 8.0cpu/16.0G"))
+		must(l.MarkListening(r.name, now.Add(-10*time.Second), 10000))
+	}
+	must(l.MarkBusy("r-arm", now.Add(-2*time.Second))) // GitHub's JobStarted has not come
+	st, err := CollectState(&config.Config{}, l, Status{}, false, now)
+	must(err)
+	got := map[string]RunnerState{}
+	for _, r := range st.Runners {
+		got[r.Name] = r
+	}
+	if r := got["r-arm"]; r.State != "busy" || r.Ahead != "" {
+		t.Errorf("working runner %+v, want busy and not ahead", r)
+	}
+	if r := got["r-amd"]; r.State != "idle" || r.Ahead != "package (amd64) expected in ~5s, when release-check ends" {
+		t.Errorf("listening runner %+v, want ahead of package (amd64)", r)
 	}
 }

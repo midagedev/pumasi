@@ -5,7 +5,7 @@ import { View, TW, TH, TZ } from "./iso.js";
 import { World, HALL_D } from "./world.js";
 import { Scene } from "./draw.js";
 import { store, renderChrome, renderPanel, renderList, renderTimeline, renderStale, renderMode, renderCI, jobKey, atParam, subjectOf, waitRows } from "./hud.js";
-import { clamp, ease, rgb, ago, cpus, gb, plainReason, setLive, isReady, aheadOf, expressRow } from "./util.js";
+import { clamp, ease, rgb, ago, cpus, gb, plainReason, setLive, isReady, aheadOf, aheadMay, orList, expressRow } from "./util.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -203,10 +203,11 @@ function fit(instant) {
   let y0 = Math.min(top[1], ...pts.map((p) => p[1])), y1 = Math.max(...pts.map((p) => p[1]));
   const wide = view.w > 900;
   // leave the left column alone (the map does not hide under what describes it),
-  // and room above the halls for their gauges
+  // and room above the halls for their gauges (on a phone, for a card whose
+  // state word takes a line of its own under the name, and the card it pushes up)
   const idx = $("index");
   const padL = wide && idx.offsetParent ? idx.getBoundingClientRect().right - $("stage").getBoundingClientRect().left + 8 : 6;
-  const padR = wide ? 16 : 6, padT = wide ? 150 : 96, padB = wide ? 40 : 50;
+  const padR = wide ? 16 : 6, padT = wide ? 150 : view.w < 640 ? 140 : 96, padB = wide ? 40 : 50;
   let z = Math.min((view.w - padL - padR) / (x1 - x0), (view.h - padT - padB) / (y1 - y0));
   // a tall phone: the plant is a diagonal band, so fitting its width leaves most of
   // the screen empty. Come closer (the ends are a drag away) so the halls read.
@@ -296,7 +297,11 @@ function tipText(h) {
     if (!r) return null;
     const m = world.machines.get(r.name), held = r.heldMem || r.estMem;
     const A = aheadOf(r);
-    if (A) return [`ahead: ${A.job}`, `started for it on ${r.host}${A.after ? `, as ${A.after} (the job it needs) ends` : ""}: up before the job comes, so it need not wait for a runner; holds ${gb(held)}, that job's size`];
+    if (A) {
+      // the jobs it may get: GitHub hands the class's next job to whichever runner listens
+      const M = aheadMay(s.runners, r, s.waitingJobs), one = M.expected.length === 1;
+      return [`ahead: ${orList(M.jobs)}`, `started on ${r.host} to be up before ${orList(M.expected)} ${one ? "comes" : "come"}${M.after.length ? `, expected as ${orList(M.after)} ends` : ""}${M.waiting.length ? `; ${orList(M.waiting)} already ${M.waiting.length === 1 ? "waits" : "wait"}` : ""}${M.jobs.length > 1 ? "; it gets whichever GitHub hands it first" : ""}; holds ${gb(held)}, the largest job expected`];
+    }
     if (r.state === "starting") return ["a runner starting", `class ${r.class} on ${r.host}`];
     if (isReady(r)) return [`ready: ${r.class}`, `up with no job yet on ${r.host}; holds ${gb(held)}, the largest recent ${r.class} job` + (r.givesWay ? "; steps aside for a waiting job of another class" : "; kept whatever waits")];
     const was = m && m.was ? ` (held ${gb(m.was.mem)} ${m.was.why === "ready" ? "while ready" : "while its size was watched"}, until its job's size was known)` : "";
