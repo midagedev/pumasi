@@ -176,11 +176,22 @@ func Explain(s State, pv *PriorityView, now time.Time) []Finding {
 		if o.Take > 0 {
 			continue
 		}
-		text := o.Class + " takes no jobs now (no room): GitHub gives them to other runners of its labels, or they wait at GitHub where pumasi does not see them"
+		text := o.Class + " takes no jobs now (no room): GitHub gives them to other runners of its labels, or they wait at GitHub"
 		if o.After != "" {
 			text = o.Class + " takes no jobs now: it offers room only while " + o.After + " has none, and GitHub gives the rest to other runners of its labels"
 		}
 		notes = append(notes, Finding{Level: levelNote, Kind: "overflow", Subject: o.Class, Class: o.Class, Text: text})
+	}
+	if len(s.Untaken) > 0 {
+		by := map[string]int{}
+		for _, j := range s.Untaken {
+			by[j.Class]++
+		}
+		notes = append(notes, Finding{Level: levelNote, Kind: "untaken", Subject: "GitHub",
+			Text: fmt.Sprintf("%d jobs wait at GitHub that no runner has taken (%s), the oldest for %s: their classes take only what fits here",
+				len(s.Untaken), countList(by), (time.Duration(s.Untaken[0].WaitedSeconds) * time.Second).Round(time.Second))})
+	} else if s.UntakenNote != "" {
+		notes = append(notes, Finding{Level: levelNote, Kind: "untaken", Subject: "GitHub", Text: "jobs that wait at GitHub are not counted: " + s.UntakenNote})
 	}
 	if len(s.TakenBack) > 0 {
 		by := map[string]int{}
@@ -232,6 +243,10 @@ func incidentFinding(in ledger.Incident, s State, classes map[string]ClassState)
 			f.Next = append(f.Next, Step{Config: "limit", Where: "pumasi.yaml classes[" + m[1] + "]", Why: "the class's hard limit; raise or drop it if the job needs more"})
 		}
 		f.Next = append(f.Next, stepJob(in.Subject))
+	case "job-untaken":
+		f.Class = in.Subject
+		f.Next = []Step{{Run: "pumasi status", Why: "UNTAKEN: the jobs that wait at GitHub; HOSTS: what holds the room here"},
+			{Config: "overflow", Where: "pumasi.yaml classes[" + in.Subject + "]", Why: "without it the class takes every job of its labels: they wait here, in the order of the priority rules, and nothing else may serve them"}}
 	case "job-waiting":
 		f.Class = in.Subject
 		f.Next = []Step{stepPriority, {Config: "priority", Where: "pumasi.yaml", Why: "rules that give some jobs room first while room is short; no running job is stopped for them"}}

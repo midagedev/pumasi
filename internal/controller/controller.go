@@ -40,8 +40,12 @@ type Controller struct {
 	cfg                  *config.Config
 	gh                   github
 	auth                 ghauth.Auth
-	ledger               *ledger.Ledger
-	log                  *slog.Logger
+	// ghLeft: the REST calls GitHub last said the credential has left, plus
+	// one (0 = not said yet); ghReset: when that count starts over (unix).
+	ghLeft, ghReset atomic.Int64
+	untaken         untaken
+	ledger          *ledger.Ledger
+	log             *slog.Logger
 	// ListenerLog receives the scale set listener's own lines (one per long poll).
 	ListenerLog *slog.Logger
 	ev          *EventLog
@@ -311,6 +315,7 @@ func (c *Controller) Run(ctx context.Context, distDir string) error {
 	}
 	go c.book.deliver(ctx)
 	go c.factsLoop(ctx)
+	go c.untakenLoop(ctx)
 	// Quarantine lives in this process; one left open by an earlier controller is over.
 	if open, err := c.ledger.OpenIncidents(); err == nil {
 		for _, in := range open {

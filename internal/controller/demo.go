@@ -1333,7 +1333,7 @@ func secs(f float64) int64 { return int64(math.Max(0, f)) }
 func (v demoView) state() State {
 	d, w, t := v.d, v.w, v.t
 	out := State{Controller: true, Incidents: []ledger.Incident{}, Overflow: []Overflow{}, Warnings: []string{}, Hosts: []HostState{}, Runners: []RunnerState{},
-		Waiting: []WaitingState{}, WaitingJobs: []JobWait{}, TakenBack: []JobWait{}, RecentIncidents: []ledger.Incident{}, Sizes: []JobSize{}, Expedited: []Expedited{}, Classes: classStates(d.cfg)}
+		Waiting: []WaitingState{}, WaitingJobs: []JobWait{}, TakenBack: []JobWait{}, Untaken: []JobWait{}, RecentIncidents: []ledger.Incident{}, Sizes: []JobSize{}, Expedited: []Expedited{}, Classes: classStates(d.cfg)}
 	out.Limits = StateLimits{PSICPU: d.cfg.PSICPUThreshold, PSIMemory: d.cfg.PSIMemThreshold, PSIIO: d.cfg.PSIIOThreshold, DiskMinFree: d.cfg.DiskMinFree,
 		WaitAlertSeconds: int64(d.cfg.WaitAlert.Seconds()), PriorityHeadStartSeconds: int64(d.cfg.PriorityHeadStart.Seconds())}
 	for _, in := range w.incs {

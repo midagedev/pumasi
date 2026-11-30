@@ -33,6 +33,14 @@ type State struct {
 	// TakenBack: jobs GitHub took back before a runner had them, in the last
 	// hour: given back for want of room (they run elsewhere) or cancelled.
 	TakenBack []JobWait `json:"takenBack"`
+	// Untaken: jobs GitHub holds for the labels of a class that takes only
+	// what fits, which no runner has taken and this controller was not
+	// given: they wait at GitHub, for room here or for another runner of
+	// their labels. The oldest first, as GitHub answered at UntakenAt (zero
+	// = not asked yet, or no such class); UntakenNote says what is missing.
+	Untaken     []JobWait `json:"untaken"`
+	UntakenAt   time.Time `json:"untakenAt,omitzero"`
+	UntakenNote string    `json:"untakenNote,omitempty"`
 	// RecentIncidents: problems resolved in the last day, the oldest first.
 	RecentIncidents []ledger.Incident `json:"recentIncidents"`
 	// Sizes: what pumasi has learned of the jobs it ran, the most recent first.
@@ -234,6 +242,10 @@ type JobWait struct {
 	// OverLimit: the memory it would need, when that is past its class's
 	// hard limit: it is held at the limit, and will be cut short there again.
 	OverLimit int64 `json:"overLimit,omitempty"`
+	// Untaken jobs only: its runs-on labels, and every class whose scale
+	// set it may come to (Class is the first of them).
+	Labels  []string `json:"labels,omitempty"`
+	Classes []string `json:"classes,omitempty"`
 }
 
 type WaitingState struct {
@@ -252,7 +264,7 @@ type WaitingState struct {
 // Without a controller it is the ledger alone.
 func CollectState(cfg *config.Config, l *ledger.Ledger, live Status, ok bool, now time.Time) (State, error) {
 	out := State{Hosts: []HostState{}, Runners: []RunnerState{}, Waiting: []WaitingState{}, Sizes: []JobSize{},
-		WaitingJobs: []JobWait{}, TakenBack: []JobWait{}, RecentIncidents: []ledger.Incident{}, Expedited: []Expedited{}, Classes: classStates(cfg)}
+		WaitingJobs: []JobWait{}, TakenBack: []JobWait{}, Untaken: []JobWait{}, RecentIncidents: []ledger.Incident{}, Expedited: []Expedited{}, Classes: classStates(cfg)}
 	out.Limits = StateLimits{PSICPU: cfg.PSICPUThreshold, PSIMemory: cfg.PSIMemThreshold, PSIIO: cfg.PSIIOThreshold, DiskMinFree: cfg.DiskMinFree,
 		WaitAlertSeconds: int64(cfg.WaitAlert.Seconds()), PriorityHeadStartSeconds: int64(cfg.PriorityHeadStart.Seconds())}
 	out.Controller = ok
@@ -440,6 +452,16 @@ func CollectState(cfg *config.Config, l *ledger.Ledger, live Status, ok bool, no
 		}
 		j.OverLimit = live.Over[d.JobID]
 		out.WaitingJobs = append(out.WaitingJobs, j)
+	}
+	// Untaken: less the jobs the controller has been given since GitHub
+	// answered, each wait brought to now.
+	out.UntakenAt, out.UntakenNote = live.UntakenAt, live.UntakenNote
+	for _, j := range live.Untaken {
+		if slices.ContainsFunc(open, func(d ledger.Demand) bool { return d.Repo == j.Repo && d.RunID == j.RunID && d.Job == j.Job }) {
+			continue
+		}
+		j.WaitedSeconds += int64(max(0, now.Sub(live.UntakenAt).Seconds()))
+		out.Untaken = append(out.Untaken, j)
 	}
 	back, err := l.TakenBack(now.Add(-time.Hour))
 	if err != nil {
