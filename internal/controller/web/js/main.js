@@ -24,7 +24,7 @@ const ui = {
   sel: null,
 };
 const themeNow = () => document.documentElement.dataset.theme || "dark";
-if (params.get("theme")) document.documentElement.dataset.theme = params.get("theme");
+// ?theme=dark|light was set before the first paint (index.html); ?embed=1 too
 scene.setTheme(themeNow() === "light" ? "light" : "dark");
 
 // demo: ?at=<seconds> pins the demo's clock, and it runs on from there
@@ -374,6 +374,9 @@ $("theme").onclick = () => {
   const t = themeNow() === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = t;
   try { localStorage.setItem("pumasi.theme", t); } catch (e) { /* this page only */ }
+  // a page opened with ?theme= keeps the choice made since in its address
+  const q = new URLSearchParams(location.search);
+  if (q.has("theme")) { q.set("theme", t); history.replaceState(null, "", "?" + q.toString().replace(/%2C/g, ",")); }
   scene.setTheme(t);
   drawMinimap.bg = null;
   dirty = true;

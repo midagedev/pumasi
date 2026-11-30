@@ -84,6 +84,11 @@ h2 small { text-transform: none; letter-spacing: 0; font-weight: 500; margin-lef
 .seg button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
 #mode.on { background: var(--warn); color: #111; border-color: var(--warn); }
 
+/* ?embed=1: inside a host page's frame. The host has its own name and
+   frame, so no brand and no shadow over its edge; the tools stay. */
+.embed .brand { display: none; }
+.embed #bar { box-shadow: none; }
+
 /* ------------------------------------------------------------- stage */
 #stage { position: fixed; inset: 48px 0 0 0; }
 #scene { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }

@@ -38,11 +38,22 @@ type dashSource interface {
 	runs(from time.Time) ([]ledger.JobRun, error)
 }
 
-// webMux serves the dashboard and its read-only JSON.
+// webMux serves the dashboard and its read-only JSON. Every path the page
+// asks for is relative (api/state, js/main.js), so a proxy may mount it under
+// a path of its own; ?embed=1 drops what a host page's frame has already.
+// The page may be framed by a page of its own origin only (frame-ancestors
+// 'self'): a host page that proxies it under its own name frames it, while a
+// page of another site cannot lay the dashboard's buttons under its own and
+// have a click on this machine write (embed_test.go).
 func webMux(src func(*http.Request) dashSource) *http.ServeMux {
 	mux := http.NewServeMux()
 	static, _ := fs.Sub(webFiles, "web")
-	mux.Handle("GET /", http.FileServerFS(static))
+	files := http.FileServerFS(static)
+	mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		files.ServeHTTP(w, r)
+	}))
 	mux.HandleFunc("GET /api/live", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, src(r).live()) })
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		s := src(r)

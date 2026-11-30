@@ -5,11 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>pumasi</title>
 <meta name="description" content="pumasi: the runners, hosts and waiting jobs of one controller, drawn as a plant. Text for agents: /api/explain">
-<link rel="stylesheet" href="app.css">
 <script>
-  // the theme before the first paint: a choice made here before, else the system's
-  try { const t = localStorage.getItem("pumasi.theme"); if (t) document.documentElement.dataset.theme = t; else if (matchMedia("(prefers-color-scheme: light)").matches) document.documentElement.dataset.theme = "light"; } catch (e) {}
+  // before the first paint. ?embed=1: inside a host page's frame, without the
+  // brand and the bar's shadow. The theme: ?theme=dark|light, else a choice
+  // made here before, else the system's.
+  (function () {
+    const d = document.documentElement, q = new URLSearchParams(location.search), qt = q.get("theme");
+    if (q.get("embed") === "1") d.classList.add("embed");
+    if (qt === "dark" || qt === "light") { d.dataset.theme = qt; return; }
+    try { const t = localStorage.getItem("pumasi.theme"); if (t) d.dataset.theme = t; else if (matchMedia("(prefers-color-scheme: light)").matches) d.dataset.theme = "light"; } catch (e) {}
+  })();
 </script>
+<link rel="stylesheet" href="app.css">
 </head>
 <body>
 <header id="bar">
