@@ -36,7 +36,7 @@ export const ko: Record<Key, string | ((p: P) => string)> = {
   "sec.problems.none": "손볼 것이 없습니다.",
   "sec.notes": "알아 둘 것",
   "sec.p24": "24시간의 문제",
-  "sec.p24.ex": "종류마다 한 줄. 막대는 열려 있던 시간이고, 아직 열려 있으면 붉다. 올리면 내용이 보인다.",
+  "sec.p24.ex": "종류마다 한 줄. 막대는 열려 있던 시간이고, 아직 열려 있으면 붉다. 끝에 몇 번, 모두 얼마나. 올리면 내용이 보인다.",
   "sec.p24.none": "지난 24시간 동안 문제가 없었습니다.",
   "sec.p24.times": "{n}번",
   "sec.warnings": "설정 경고",

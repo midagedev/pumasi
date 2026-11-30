@@ -23,6 +23,7 @@
   {#if rows.length}
     <div class="grid">
       {#each rows as r (r.kind)}
+        {@const open = r.spans.reduce((a, x) => a + (x.to - x.from), 0) / 1000}
         <div class="name" class:open={r.open}>{kindName(r.kind)}</div>
         <div class="track">
           {#each ticks as tk (tk)}<i class="grid-line" style="left:{x(tk)}%"></i>{/each}
@@ -30,7 +31,7 @@
             <span class="span" class:open={sp.open} style="left:{x(sp.from)}%;width:max(3px,{x(sp.to) - x(sp.from)}%)" title="{clock(sp.from, i18n.lang)}–{sp.open ? '' : clock(sp.to, i18n.lang)} · {dur((sp.to - sp.from) / 1000)}&#10;{sp.inc.detail}"></span>
           {/each}
         </div>
-        <div class="tot">{t("sec.p24.times", { n: r.count })}</div>
+        <div class="tot">{t("sec.p24.times", { n: r.count }) + (open >= 1 ? " · " + dur(open) : "")}</div>
       {/each}
       <div></div>
       <div class="axis">{#each ticks as tk (tk)}<span style="left:{x(tk)}%">{clock(tk, i18n.lang)}</span>{/each}</div>

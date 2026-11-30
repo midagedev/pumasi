@@ -38,7 +38,7 @@ export const en = {
   "sec.problems.none": "Nothing needs attention.",
   "sec.notes": "Worth knowing",
   "sec.p24": "Problems over 24 hours",
-  "sec.p24.ex": "One row per kind; a bar where each was open, red while it still is. Hover for what it said.",
+  "sec.p24.ex": "One row per kind; a bar where each was open, red while it still is, and at the end how often and how long in all. Hover for what it said.",
   "sec.p24.none": "No problems in the last 24 hours.",
   "sec.p24.times": (p: P) => `${p.n} ${s(p.n, "time", "times")}`,
   "sec.warnings": "Config warnings",
