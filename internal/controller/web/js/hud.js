@@ -507,23 +507,25 @@ function expediteBox(j, actions) {
 
 // Who the change is recorded as made by (optional), and the controller's
 // token: asked for off loopback, after a write was refused for it, or when
-// one is kept already. In a host page's frame neither, until a refusal.
+// one is kept already. In a host page's frame (?embed=1) neither.
 function tokenField() {
+  // in a host page's frame the proxy sets X-Pumasi-User and the token and drops what the
+  // browser sends: no fields, and a refusal shows the controller's own words
+  if (embedded()) return null;
   const name = el("input", { type: "text", name: "writer", placeholder: "your name (optional, kept with the change)", value: writer(), maxlength: "32", "aria-label": "your name for the record" });
   name.addEventListener("change", () => { try { localStorage.setItem("pumasi.user", name.value.trim()); } catch (e) { /* not kept */ } });
   const inp = el("input", { type: "password", name: "token", placeholder: "dashboardToken of the controller", value: token(), "aria-label": "token for writes" });
   inp.addEventListener("change", () => { try { sessionStorage.setItem("pumasi.token", inp.value); } catch (e) { /* kept for this page only */ } });
   const tok = el("div", { class: "step", "data-token-field": "" }, inp, el("small", { "data-token-hint": "" }));
   tokenHint(tok);
-  if ((loopback || embedded()) && !tokenAsked && !token()) tok.style.display = "none"; // not hidden=: .step sets display
-  // in a frame the host page's proxy names who writes (X-Pumasi-User)
-  return el("div", {}, embedded() ? null : el("div", { class: "step" }, name), tok);
+  if (loopback && !tokenAsked && !token()) tok.style.display = "none"; // not hidden=: .step sets display
+  return el("div", {}, el("div", { class: "step" }, name), tok);
 }
 
 // tokenHint: what the token field says (tokenText, util.js).
 function tokenHint(f) {
   const h = f.querySelector("[data-token-hint]");
-  if (h) h.textContent = tokenText(loopback, tokenAsked, !!token(), embedded());
+  if (h) h.textContent = tokenText(loopback, tokenAsked, !!token());
 }
 // embedded: in a host page's frame (?embed=1), whose proxy says who writes and sends the token
 const embedded = () => document.documentElement.classList.contains("embed");
