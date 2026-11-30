@@ -22,7 +22,8 @@ import (
 
 // The dashboard's writes: expedite a job, switch the mode, add and remove
 // runtime priority rules. Reads are open to whoever reaches the dashboard,
-// as before; writes come from this machine only, or with dashboardToken.
+// as before; writes come from this machine only, or, once dashboardToken is
+// set, from whoever sends it (this machine too).
 
 // priorityRoutes adds the priority API ("priority" among the dashboard's
 // apis) to the dashboard's routes.
@@ -143,24 +144,22 @@ func writeError(w http.ResponseWriter, code int, msg string) {
 }
 
 // mayWrite says whether a request may change something, and if not the
-// status and why. This machine may, unless the dashboard listens on other
-// addresses and has a token: then everyone shows the token.
-// Elsewhere, only with the token.
+// status and why. With a dashboardToken in the config every write shows it,
+// this machine's too: behind an SSH tunnel or a reverse proxy every request
+// arrives from loopback, so loopback says nothing of who sent it. Without a
+// token only this machine may write, at an address.
 func mayWrite(cfg *config.Config, r *http.Request) (int, string) {
-	token := cfg.DashboardToken
-	if token != "" {
+	if token := cfg.DashboardToken; token != "" {
 		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if ok && subtle.ConstantTimeCompare([]byte(got), []byte(token)) == 1 {
 			return 0, ""
 		}
-		if !onLoopback(cfg.Dashboard) {
-			return http.StatusUnauthorized, "writes need Authorization: Bearer <dashboardToken of the config>"
+		if ok {
+			return http.StatusUnauthorized, "the token sent is not the config's dashboardToken"
 		}
+		return http.StatusUnauthorized, "a dashboardToken is set: every write needs Authorization: Bearer <dashboardToken of the config>, from this machine too"
 	}
 	if !fromLoopback(r) {
-		if token != "" {
-			return http.StatusUnauthorized, "writes from another machine need Authorization: Bearer <dashboardToken of the config>"
-		}
 		return http.StatusForbidden, "writes come only from the controller's machine; set dashboardToken in the config to take them from elsewhere"
 	}
 	// A page of another site whose name was pointed at this machine (DNS

@@ -469,3 +469,13 @@ export function attentionWords(findings) {
   const k = (l) => (findings || []).filter((f) => f.level === l).length, p = k("problem"), w = k("wait"), n = k("note");
   return [p ? `${p} ${p === 1 ? "problem" : "problems"}` : "", w ? `${w} ${w === 1 ? "class" : "classes"} waiting` : "", n ? `${n} ${n === 1 ? "note" : "notes"}` : ""].filter(Boolean).join(" · ");
 }
+
+// tokenText: what the dashboard's token field says. Once a write was refused for want of
+// it on this same machine, that the controller has a token and asks it of
+// every write, loopback too — not that it is for other machines.
+export function tokenText(onLoopback, asked, kept) {
+  if (asked && kept) return "The controller refused this token. Paste its dashboardToken again (sent as Authorization: Bearer).";
+  if (asked && onLoopback) return "This controller has a dashboardToken, so every write needs it, from this machine too. Paste it here (sent as Authorization: Bearer).";
+  if (asked) return "Writes need the controller's dashboardToken (sent as Authorization: Bearer).";
+  return "Writes need the config's dashboardToken (sent as Authorization: Bearer) when it has one, from any machine; without one, only the controller's own machine may write.";
+}

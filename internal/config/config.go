@@ -77,9 +77,10 @@ type Config struct {
 	// elsewhere through a tunnel or an authenticating proxy. Default
 	// DefaultDashboard: a free loopback port, written to the state directory.
 	Dashboard string `yaml:"dashboard"`
-	// DashboardToken lets the dashboard's writes (expedite a job, the mode,
-	// runtime priority rules) come from other machines, with this token as
-	// "Authorization: Bearer". Without it only this machine may write.
+	// DashboardToken, when set, is what every dashboard write (expedite a
+	// job, the mode, runtime priority rules) must send as "Authorization:
+	// Bearer", from this machine too: behind a tunnel or a proxy every request
+	// arrives from loopback. Without it only this machine may write.
 	DashboardToken string `yaml:"dashboardToken"`
 
 	Classes []Class `yaml:"classes"`

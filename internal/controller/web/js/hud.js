@@ -1,6 +1,6 @@
 // The HUD and the list view: every fact the plant shows, as text, with the
 // command to type next to each problem. Agents read this; people click it.
-import { el, gib, mib, dur, clock, since, size, osBadge, parseReason, rgb, GiB, gb, gbn, cpus, ago, hostLoad, plainReason, levelWord, kindWord, expectText, isReady, aheadOf, aheadMay, aheadJobs, orList, gaveOther, overflowWords, readyLine, shownRatio, stepOf, cardGB, machineShare, moreProblems, problemLabel, attentionWords, restOf, markField, keepFields, putFields, clearFields } from "./util.js";
+import { el, gib, mib, dur, clock, since, size, osBadge, parseReason, rgb, GiB, gb, gbn, cpus, ago, hostLoad, plainReason, levelWord, kindWord, expectText, isReady, aheadOf, aheadMay, aheadJobs, orList, gaveOther, overflowWords, readyLine, shownRatio, stepOf, cardGB, machineShare, moreProblems, problemLabel, attentionWords, restOf, markField, keepFields, putFields, clearFields, tokenText } from "./util.js";
 import { classesOf } from "./world.js";
 
 const $ = (id) => document.getElementById(id);
@@ -40,9 +40,9 @@ export const store = { state: null, jobs: [], findings: [], explainText: "", pri
 // ---------------------------------------------------------------- writes
 // Writes go to the controller's priority API. A server without it answers
 // 404/405 with no JSON: then the same thing is shown as a command to type.
-// The controller takes a write from its own machine (JSON only), and with
-// its dashboardToken from elsewhere — and from everyone when the dashboard
-// listens beyond loopback and has a token. A refusal is {"ok":false,"error":…}.
+// Without a dashboardToken the controller takes a write from its own machine
+// only (JSON only); with one, every write must send it, this machine's too
+// (a tunnel or a proxy arrives from loopback). A refusal is {"ok":false,"error":…}.
 const loopback = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(location.hostname);
 let tokenAsked = false; // a write was refused for want of the token: show the field everywhere
 export function token() {
@@ -56,7 +56,7 @@ export async function write(method, path, body) {
   store.keepUntil = r.ok ? 0 : Date.now() + 30000;
   if (r.status === 401) {
     tokenAsked = true;
-    for (const f of document.querySelectorAll("[data-token-field]")) f.style.display = "";
+    for (const f of document.querySelectorAll("[data-token-field]")) { f.style.display = ""; tokenHint(f); }
   }
   return r;
 }
@@ -513,9 +513,16 @@ function tokenField() {
   name.addEventListener("change", () => { try { localStorage.setItem("pumasi.user", name.value.trim()); } catch (e) { /* not kept */ } });
   const inp = el("input", { type: "password", name: "token", placeholder: "dashboardToken of the controller", value: token(), "aria-label": "token for writes" });
   inp.addEventListener("change", () => { try { sessionStorage.setItem("pumasi.token", inp.value); } catch (e) { /* kept for this page only */ } });
-  const tok = el("div", { class: "step", "data-token-field": "" }, inp, el("small", { text: "Writes from elsewhere, or to a dashboard open beyond loopback, need the config's dashboardToken (sent as Authorization: Bearer)." }));
+  const tok = el("div", { class: "step", "data-token-field": "" }, inp, el("small", { "data-token-hint": "" }));
+  tokenHint(tok);
   if (loopback && !tokenAsked && !token()) tok.style.display = "none"; // not hidden=: .step sets display
   return el("div", {}, el("div", { class: "step" }, name), tok);
+}
+
+// tokenHint: what the token field says (tokenText, util.js).
+function tokenHint(f) {
+  const h = f.querySelector("[data-token-hint]");
+  if (h) h.textContent = tokenText(loopback, tokenAsked, !!token());
 }
 
 function modePanel(actions) {

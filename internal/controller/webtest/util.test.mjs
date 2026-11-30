@@ -174,3 +174,11 @@ test("restOf is the whole less its parts as written", () => {
   assert.equal(restOf(32, 25.7, 6.3), 0);
   assert.equal(restOf("24", "18.6", "4.4"), 1);
 });
+
+test("a write refused on this same machine says the token is asked of loopback too", async () => {
+  const { tokenText } = await import("../web/js/util.js");
+  assert.match(tokenText(true, true, false), /from this machine too/);
+  assert.match(tokenText(true, true, true), /refused this token/);
+  assert.doesNotMatch(tokenText(false, true, false), /this machine too/);
+  assert.match(tokenText(true, false, false), /when it has one/);
+});

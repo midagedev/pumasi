@@ -151,10 +151,10 @@ func (c *Controller) serveStatus() (func(), error) {
 	srv := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: c.webHandler()}
 	c.log.Info("dashboard http://" + l.Addr().String() + "/  (`pumasi open`)")
 	switch {
-	case !onLoopback(c.cfg.Dashboard) && c.cfg.DashboardToken == "":
-		c.log.Info("the dashboard is open to other machines for reading; its writes (expedite, mode, priority rules) come only from this machine: dashboardToken takes them from elsewhere")
+	case c.cfg.DashboardToken != "":
+		c.log.Info("dashboardToken is set: every dashboard write (expedite, mode, priority rules) needs Authorization: Bearer <dashboardToken>, from this machine too")
 	case !onLoopback(c.cfg.Dashboard):
-		c.log.Info("the dashboard is open to other machines; its writes (expedite, mode, priority rules) need Authorization: Bearer <dashboardToken>, from this machine too")
+		c.log.Info("the dashboard is open to other machines for reading; its writes (expedite, mode, priority rules) come only from this machine: dashboardToken takes them from whoever sends it")
 	}
 	go func() { _ = srv.Serve(l) }()
 	return func() {

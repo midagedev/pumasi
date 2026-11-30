@@ -278,8 +278,9 @@ func TestExpediteRefusals(t *testing.T) {
 	}
 }
 
-// Writes come from this machine, at an address; from elsewhere only with the
-// token, and with the dashboard on every address the token is asked of all.
+// Without a token, writes come from this machine, at an address. With one,
+// every write shows it, this machine's too: a tunnel or a proxy arrives from
+// loopback, so loopback alone proves nothing.
 // A write is JSON: a form from another site cannot make one.
 func TestWritesComeFromThisMachineOrWithTheToken(t *testing.T) {
 	const token = "0123456789abcdef0123"
@@ -293,7 +294,9 @@ func TestWritesComeFromThisMachineOrWithTheToken(t *testing.T) {
 		{"another machine with the token", "0.0.0.0:7420", token, "10.0.0.3:5", "ci:7420", "Bearer " + token, "application/json", 200},
 		{"another machine with a wrong token", "0.0.0.0:7420", token, "10.0.0.3:5", "ci:7420", "Bearer nope", "application/json", 401},
 		{"dashboard on every address with a token: this machine shows it too", "0.0.0.0:7420", token, "127.0.0.1:5", "127.0.0.1:7420", "", "application/json", 401},
-		{"dashboard on loopback with a token: this machine need not", "127.0.0.1:7420", token, "127.0.0.1:5", "127.0.0.1:7420", "", "application/json", 200},
+		{"dashboard on loopback with a token: this machine shows it too", "127.0.0.1:7420", token, "127.0.0.1:5", "127.0.0.1:7420", "", "application/json", 401},
+		{"dashboard on loopback with a token, sent by a proxy on this machine", "127.0.0.1:7420", token, "127.0.0.1:5", "pumasi.internal:443", "Bearer " + token, "application/json", 200},
+		{"dashboard on loopback, a wrong token from this machine", "127.0.0.1:7420", token, "127.0.0.1:5", "127.0.0.1:7420", "Bearer nope", "application/json", 401},
 		{"a name pointed at this machine (DNS rebinding)", "127.0.0.1:7420", "", "127.0.0.1:5", "evil.example:7420", "", "application/json", 403},
 		{"a form", "127.0.0.1:7420", "", "127.0.0.1:5", "127.0.0.1:7420", "", "application/x-www-form-urlencoded", 415},
 	} {

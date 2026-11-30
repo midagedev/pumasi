@@ -336,9 +336,9 @@ The address is a free loopback port by default; to let other tools read it, fix 
 
 **Writes** (expediting, mode, runtime rules — POST · PUT · DELETE in the table below) are narrower.
 
-- Only requests from this machine (loopback) are accepted. Requests by name rather than by address (a `Host:` other than `127.0.0.1` or `localhost`) are refused — this blocks another site from pointing its name at this machine and sending through the browser (DNS rebinding).
+- With no `dashboardToken:` in the config, only requests from this machine (loopback) are accepted, and writes from elsewhere get 403. Requests by name rather than by address (a `Host:` other than `127.0.0.1` or `localhost`) are refused — this blocks another site from pointing its name at this machine and sending through the browser (DNS rebinding).
+- With a `dashboardToken:` (16 characters or more), **every** write must send it as `Authorization: Bearer <token>`, from this machine too, wherever the dashboard listens. Behind an ssh tunnel or a reverse proxy every request arrives from loopback, so loopback says nothing about who sent it; the token is what gates writes there. A write without it, or with the wrong one, gets 401, and the dashboard then shows a field to paste it into. Reading stays open to anyone.
 - Only JSON bodies are accepted (`Content-Type: application/json`). Forms on other sites can't send this.
-- Opened to the outside like `dashboard: 0.0.0.0:7420`, writing requires sending the config's `dashboardToken:` (16 characters or more) as `Authorization: Bearer <token>` (from this machine too). Without a token, writes from outside get 403. Reading stays open to anyone.
 - The CLI (`pumasi expedite` and others) asks the `up` on the same machine through `controller.addr` in the state directory, and sends the token along if there is one.
 
 To look without a controller, `pumasi open --demo` — runs a made-up shop (4 hosts · 9 classes) on the real placement code. The same `-seed` shows the same scenes, and `?at=<seconds>` after the address freezes one moment.
@@ -436,7 +436,7 @@ pumasi does four things on GitHub: creates and deletes scale sets and runner reg
 | The GitHub token or the App's private key | The controller process (memory, read from the environment variable / key file); `<state directory>/github-token` (600) when run as a service; with an App, the key file the config points to (600) | the user who started the controller |
 | The controller's TLS key `join.key`, invite tokens, hashes of joined hosts' secrets | The state directory (700, files 600) | same |
 | A host's join credential (`join.json`: controller address and fingerprint, host id and secret) | `~/.cache/pumasi/` (700) on that host | the agent's user |
-| `dashboardToken` (when accepting dashboard [writes](#dashboard) from outside) | The controller's config | whoever reads the config file |
+| `dashboardToken` (when set, every dashboard [write](#dashboard) must send it) | The controller's config | whoever reads the config file |
 | Notification webhook address | The controller's config, and `away.json` (600) on [the two hosts that report absence](#incidents-and-notifications) | same |
 | A runner's one-time registration (JIT config) | That runner's environment. Done once it takes one job | that runner and its job |
 
