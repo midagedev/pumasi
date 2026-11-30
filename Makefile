@@ -4,7 +4,7 @@ GO      ?= go
 FLAGS   := -trimpath -ldflags "-s -w"
 export CGO_ENABLED = 0
 
-.PHONY: all test chaos clean
+.PHONY: all test ui chaos clean
 all:
 	$(GO) build $(FLAGS) -o dist/pumasi ./cmd/pumasi
 	GOOS=linux GOARCH=amd64 $(GO) build $(FLAGS) -o dist/pumasi-linux-amd64 ./cmd/pumasi
@@ -17,6 +17,14 @@ test:
 	$(GO) vet ./...
 	$(GO) test ./...
 	@if command -v node >/dev/null; then node --test internal/controller/webtest/*.test.mjs; else echo "no node: the dashboard's tests (internal/controller/webtest) were not run"; fi
+	@if command -v node >/dev/null && [ -d ui/node_modules ]; then npm --prefix ui test --silent && npm --prefix ui run check --silent; else echo "no node or no ui/node_modules: the Overview's tests (ui/test) were not run; go test still checks its bundle is built from ui/"; fi
+
+# Builds the Overview (ui/, Svelte) into internal/controller/web/next, which
+# is committed so that `make` needs Go alone. Needs node; run it after any
+# change to ui/ and commit web/next with it (go test fails until you do).
+ui:
+	npm --prefix ui ci
+	npm --prefix ui run build
 
 # Provokes the failures of docs/design.md on real hosts; see scripts/chaos.sh.
 chaos: all
