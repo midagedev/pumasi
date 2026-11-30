@@ -363,6 +363,18 @@ Open directly by address: `?host=<name>` · `?class=<name>` · `?runner=<name>` 
 **Priority** overlays the line's order and its reasons as numbers on the map. Moving one job forward · taking only high jobs for a while · adding rules are done on the screen only when the controller announces that API (`priority` in `api` of `/api/state`); otherwise it shows the command that does the same, or the line to add to `pumasi.yaml`.
 Writes from the screen follow the rules above as well: they are recorded as `web <address>` (`web <name>@<address>` if the name field is filled), and where a token is needed (a screen opened from outside loopback, or after getting a 401) a token field opens. The token is kept only in that tab (sessionStorage).
 
+**Workflow runs as lines.** The List view's *Workflow runs as lines* (also `GET /api/lines`, and a link at the bottom of the map's index) draws the last six runs pumasi saw jobs of, one row each. A run's jobs are stations, left to right in the order their `needs:` set; a matrix (`test (linux)`, `test (mac)`) and the jobs of a reusable workflow (`e2e / chromium`) stand as one station. Jobs waiting for a runner stand at the entrance, a running station pulses (not with reduced motion or Motion off), a station not asked for yet is dashed, and one that finished on a runner pumasi did not start (GitHub-hosted, or another self-hosted runner) is hatched. Click a run for each job's status, runner (and the host when it is pumasi's), queued · started · finished times and a link to the job.
+
+- The jobs come from GitHub's run jobs list, asked once per run however many people look: again after 45 seconds while the run goes, after 30 minutes once it is done. A failed ask is not repeated before 45 seconds; the line then shows the last answer, or the jobs as the ledger saw them, and says GitHub did not answer.
+- The needs come from the workflow file at the run's commit (the contents API, once per commit). That needs **Contents: Read-only** on the repository (a classic PAT's `repo` has it; a GitHub App or fine-grained PAT needs it added). Without it GitHub answers 403 or 404, and the edges are the order pumasi learned from its ledger (which job came right after which ended, as for runners started ahead); the run's row says *needs as pumasi learned them*, or *needs not known* when it has not learned that workflow yet, and the open run says why.
+
+**Inside another page.** An internal portal can show the dashboard whole, behind its own login: proxy every path under a sub-path of its own (pages, `api/` reads and writes alike) and frame it.
+
+- Every path the page asks for is relative (`app.css`, `js/main.js`, `api/state`), so a mount under `/tools/ci/pumasi/` works as is. Mount it with the trailing slash, and redirect the path without one to it: from `/tools/ci/pumasi` the relative paths would resolve one level up.
+- The proxy sets, on every request it forwards: `X-Pumasi-Client: web`, `X-Pumasi-User: <the signed-in user>` (writes are recorded as `web <user>@<address>`), and `Authorization: Bearer <dashboardToken>`. Set `dashboardToken:` in the controller's config: the proxy runs on some machine whose requests arrive as one address, often loopback, so the token is what keeps a write from anyone who reaches the dashboard some other way. Keep the token on the proxy's side; the browser never needs it.
+- `?embed=1` drops the pumasi brand and the bar's shadow and keeps the rest (Map/List, Priority, Mode, Explain, Motion, Theme). The write panels then ask neither for a name nor for a token (the proxy sends both); if a write still gets 401, the panel says the proxy's token is not the controller's. `?theme=dark` or `?theme=light` sets the first theme (the Theme button still switches, and keeps the choice in the address). The page keeps its query (`embed`, `theme`, `view`, `at` …) as it changes view or selection.
+- The page is sent with `Content-Security-Policy: frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`: a page of the same origin, which a portal proxying it under its own name is, may frame it, and a page of another site may not lay its own buttons over it. To frame it from another origin, the proxy must replace those two headers.
+
 | Path | Content |
 |---|---|
 | `/api/state` | hosts · runners · waiting · overflow · measured job sizes · incidents · warnings · classes · the paths this server answers (`api`) |
@@ -371,6 +383,7 @@ Writes from the screen follow the rules above as well: they are recorded as `web
 | `/api/job?runner=` | One runner's decision history and end of log |
 | `/api/series` | 24-hour history |
 | `/api/priority` | mode · expedited jobs (current and recent) · rules (runtime and file) · the line |
+| `/api/lines` | The last six workflow runs pumasi saw jobs of, as [lines](#dashboard): each run's stations in order with their needs and where those came from (`edges`: `workflow`, `learned` or `none`, and `edgesNote`), and each job's status, runner, whether pumasi placed it, times and link |
 | `POST /api/expedite` `{"job": "…", "name": "…"}` · `DELETE /api/expedite?job=…` | [Expedite](#one-job-to-the-front-pumasi-expedite) / release. 404 and the reason if not found |
 | `POST /api/mode` `{"name": "high-only", "for": "30m"}` · `{"name": "normal"}` | [Mode](#high-jobs-only-for-a-while-pumasi-mode) |
 | `POST /api/priority/rules` `{"match": {…}, "level": "high", "for": "2h"}` · `PUT`·`DELETE /api/priority/rules/{id}` | [Runtime rules](#runtime-rules-pumasi-priority-addrm) |
@@ -409,7 +422,7 @@ pumasi does four things on GitHub: creates and deletes scale sets and runner reg
 | GitHub App | Repository → **Administration: Read and write**, Metadata: Read-only | Organization → **Self-hosted runners: Read and write**, Repository → Metadata: Read-only |
 | fine-grained PAT | Repository → **Administration: Read and write** | Organization → **Self-hosted runners: Read and write**, Repository → Administration: Read |
 | classic PAT | `repo` | `admin:org` |
-| Also add | Repository → **Actions: Read-only** (to check whether a run has ended, to expedite by URL). With `rerun: 1` or more, **Actions: Read and write** | same |
+| Also add | Repository → **Actions: Read-only** (to check whether a run has ended, to expedite by URL). With `rerun: 1` or more, **Actions: Read and write**. For the dashboard's [workflow lines](#dashboard) to draw `needs:` from the workflow file, **Contents: Read-only** | same |
 
 - The runner registration permissions in the table are the same as GitHub's doc "Authenticating ARC to the GitHub API" (it is the same scale set API). Without Actions permissions pumasi runs, but it can't drop jobs of cancelled runs from the waiting line right away (a `run status` warning), and reruns fail. A classic PAT's `repo` includes all of it.
 - **Token**: `PUMASI_GITHUB_TOKEN`. When run as a service, `<state directory>/github-token` (600).

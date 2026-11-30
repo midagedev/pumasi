@@ -116,6 +116,8 @@ Ctrl-C stops only the controller. Running jobs finish on their hosts, and the ne
 </tr>
 </table>
 
+**Workflow runs as lines, and the dashboard inside another page.** The List view draws each recent workflow run as a production line: its jobs as stations in `needs:` order, which ones pumasi placed and which ran elsewhere, what waits at the entrance. The needs come from the workflow file (the credential needs Contents: Read), or else from the order pumasi learned. An internal portal can embed the dashboard whole behind its own login: proxy it under a sub-path with `X-Pumasi-User` and the `dashboardToken`, and frame `?embed=1&theme=dark` ([guide](docs/guide.md#dashboard)).
+
 **Moving off fixed runners.** Give a class your fixed runners' `labels` and workflows move over unchanged. `env`, `path` and `{slot}` (a per-runner number for directories that persist between jobs) recreate the runner environment. A class with `overflow: true` takes only the jobs it has room for right now. The rest go to fixed runners with the same labels, so you can move over one host at a time.
 
 **Security in one line.** GitHub credentials stay on the controller. Hosts get one-time registrations. Container jobs see only their container. A native job sees what that host user sees, so use native classes only for repos you trust. The dashboard listens on loopback by default. Its write endpoints (expedite, mode, rules) take JSON only, and only from this machine; once you set a dashboard token, every write must carry it, this machine's too.
