@@ -472,8 +472,10 @@ export function attentionWords(findings) {
 
 // tokenText: what the dashboard's token field says. Once a write was refused for want of
 // it on this same machine, that the controller has a token and asks it of
-// every write, loopback too — not that it is for other machines.
-export function tokenText(onLoopback, asked, kept) {
+// every write, loopback too — not that it is for other machines. In a host
+// page's frame (?embed=1) the proxy sends the token: a refusal is its.
+export function tokenText(onLoopback, asked, kept, embedded) {
+  if (asked && embedded && !kept) return "The controller refused this write (401): the host page's proxy should send Authorization: Bearer <dashboardToken>, and the one it sends, if any, is not the controller's. A token pasted here is sent only if the proxy passes it through.";
   if (asked && kept) return "The controller refused this token. Paste its dashboardToken again (sent as Authorization: Bearer).";
   if (asked && onLoopback) return "This controller has a dashboardToken, so every write needs it, from this machine too. Paste it here (sent as Authorization: Bearer).";
   if (asked) return "Writes need the controller's dashboardToken (sent as Authorization: Bearer).";

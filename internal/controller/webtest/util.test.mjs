@@ -182,3 +182,9 @@ test("a write refused on this same machine says the token is asked of loopback t
   assert.doesNotMatch(tokenText(false, true, false), /this machine too/);
   assert.match(tokenText(true, false, false), /when it has one/);
 });
+
+test("in a host page's frame a refused write is put on the proxy's token", async () => {
+  const { tokenText } = await import("../web/js/util.js");
+  assert.match(tokenText(false, true, false, true), /proxy should send Authorization/);
+  assert.match(tokenText(false, true, true, true), /refused this token/);
+});
