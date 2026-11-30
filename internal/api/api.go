@@ -57,6 +57,13 @@ type Snapshot struct {
 	Runners  []Runner `json:"runners"`
 }
 
+// Hold is the room one runner is counted at: see StartRequest.Holds.
+type Hold struct {
+	Name     string  `json:"name"`
+	CPUs     float64 `json:"cpus"`
+	MemBytes int64   `json:"memBytes"`
+}
+
 // Runner is one runner as the agent last sampled it. Resource values survive
 // the runner's exit until the controller deletes it. Values the host's OS
 // cannot measure are absent, not zero.
@@ -124,9 +131,15 @@ type StartRequest struct {
 	// the host's memory budget (its memOvercommit), checking each start
 	// against what is really free. The agent holds its own budget check to
 	// the same factor, at most 2, and never on a desktop. 0 or 1 = none.
-	MemShare  float64 `json:"memShare,omitempty"`
-	Image     string  `json:"image"`
-	JITConfig string  `json:"jitConfig"`
+	MemShare float64 `json:"memShare,omitempty"`
+	// Holds: what the controller counts the host's other runners at now. A
+	// runner started for a job nobody knew yet is counted at that job's size
+	// once it has one, so the sum the controller places against moves after
+	// the start. The agent takes these for its own budget check; a runner
+	// not named keeps what it was started with.
+	Holds     []Hold `json:"holds,omitempty"`
+	Image     string `json:"image"`
+	JITConfig string `json:"jitConfig"`
 	// docker | native. Empty = the host's own way (Linux: docker; macOS, Windows: native).
 	Driver string `json:"driver,omitempty"`
 	// Host paths a container runner gets at the same path; ":ro" = read only.

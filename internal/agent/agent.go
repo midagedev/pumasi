@@ -369,13 +369,20 @@ func memShare(kind string, asked float64) float64 {
 
 const lostRebooted = api.LostRebooted
 
-// Start launches one runner. It refuses when the agent's own budget would be exceeded.
+// Start launches one runner. It refuses when the agent's own budget would be
+// exceeded, its runners counted as the request's Holds say the controller
+// counts them now, the others as they were started.
 func (a *Agent) Start(ctx context.Context, req api.StartRequest) (api.Runner, error) {
 	received := a.now() // before waiting for other starts: queueing here is part of provisioning
 	a.opMu.Lock()
 	defer a.opMu.Unlock()
 
 	a.dataMu.Lock()
+	for _, h := range req.Holds {
+		if r, ok := a.recs[h.Name]; ok && h.CPUs > 0 && h.MemBytes > 0 {
+			r.CPUs, r.MemBytes = h.CPUs, h.MemBytes
+		}
+	}
 	var cpus float64
 	var mem int64
 	for _, r := range a.recs {
