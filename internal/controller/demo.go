@@ -130,8 +130,9 @@ func (s demoSource) url() string             { return s.d.cfg.URL }
 func (s demoSource) demo() bool              { return true }
 func (s demoSource) apis() []string {
 	// priority covers /api/priority, /api/expedite, /api/mode and /api/priority/rules.
-	return []string{"state", "jobs", "job", "series", "explain", "priority", "trend", "why-slow", "forecast"}
+	return []string{"state", "jobs", "job", "series", "explain", "priority", "trend", "why-slow", "forecast", "lines"}
 }
+func (s demoSource) lines() (LinesView, error) { return s.d.view(s.t, s.at).lines(), nil }
 func (s demoSource) runs(from time.Time) ([]ledger.JobRun, error) {
 	var out []ledger.JobRun
 	for _, r := range s.d.history().Runs {

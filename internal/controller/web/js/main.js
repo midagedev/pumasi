@@ -6,6 +6,7 @@ import { World, HALL_D } from "./world.js";
 import { Scene } from "./draw.js";
 import { store, renderChrome, renderPanel, renderList, renderTimeline, renderStale, renderMode, renderCI, jobKey, atParam, subjectOf, waitRows } from "./hud.js";
 import { clamp, ease, rgb, ago, cpus, gb, plainReason, setLive, isReady, aheadOf, aheadMay, orList, expressRow } from "./util.js";
+import { setLines } from "./lines.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -62,10 +63,22 @@ async function refresh() {
     if (api.includes("explain") && (ui.view === "list" || (ui.sel && ui.sel.kind === "explain"))) store.explainText = await fetch("api/explain" + atParam("?")).then((r) => (r.ok ? r.text() : "")).catch(() => "");
     lastOK = Date.now();
     apply();
+    refreshLines();
   } catch (e) {
     /* the controller is gone or restarting: the header says so, the plant keeps the last read */
   }
   renderStale(lastOK);
+}
+// the workflow runs as lines: asked for while the list is shown, every few
+// polls (the controller asks GitHub at most every 45s a run anyway)
+let linesAt = 0;
+async function refreshLines(now) {
+  const has = ((store.state && store.state.api) || []).includes("lines");
+  $("l-lines").hidden = !has;
+  $("index-runs").hidden = !has;
+  if (!has || ui.view !== "list" || (!now && Date.now() - linesAt < 9000)) return;
+  linesAt = Date.now();
+  try { setLines(await getJSON("api/lines"), $("l-lines-body")); } catch (e) { /* keep the last */ }
 }
 async function refreshSeries() {
   try { store.series = await getJSON("api/series"); renderTimeline(select); if (ui.view === "list") renderList(actions); } catch (e) { /* keep the last */ }
@@ -342,7 +355,7 @@ function setView(v) {
   const q = new URLSearchParams(location.search);
   if (v === "list") q.set("view", "list"); else q.delete("view");
   history.replaceState(null, "", "?" + q.toString());
-  if (v === "list") refresh();
+  if (v === "list") { refresh(); refreshLines(true); }
   else { view.resize(); dirty = true; }
 }
 function togglePrio() {
@@ -352,6 +365,7 @@ function togglePrio() {
   else if (ui.sel && ui.sel.kind === "priority") { ui.sel = null; select.current = null; renderPanel(null); }
   dirty = true;
 }
+$("index-runs").onclick = () => { setView("list"); $("l-lines").scrollIntoView({ block: "start" }); };
 $("view-map").onclick = () => setView("map");
 $("view-list").onclick = () => setView("list");
 $("prio").onclick = togglePrio;
@@ -363,8 +377,11 @@ $("explain").onclick = async () => {
   store.explainText = has ? await fetch("api/explain" + atParam("?")).then((r) => (r.ok ? r.text() : "")).catch(() => "") : "This controller has no api/explain (an older pumasi): `pumasi status` says the same in a terminal.";
   renderPanel(ui.sel, actions);
 };
+// still: the page's own motion switch (or ?motion=off) stops the lines' pulse too
+document.documentElement.classList.toggle("still", !ui.motion);
 $("motion").onclick = () => {
   ui.motion = !ui.motion;
+  document.documentElement.classList.toggle("still", !ui.motion);
   $("motion").setAttribute("aria-pressed", String(ui.motion));
   dirty = true;
   if (ui.motion) loop();

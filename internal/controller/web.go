@@ -36,6 +36,8 @@ type dashSource interface {
 	apis() []string
 	// runs: the jobs that finished since a moment, with their run facts.
 	runs(from time.Time) ([]ledger.JobRun, error)
+	// lines: the most recent workflow runs as production lines (lines.go).
+	lines() (LinesView, error)
 }
 
 // webMux serves the dashboard and its read-only JSON. Every path the page
@@ -76,6 +78,10 @@ func webMux(src func(*http.Request) dashSource) *http.ServeMux {
 	mux.HandleFunc("GET /api/series", func(w http.ResponseWriter, r *http.Request) {
 		s, err := src(r).series()
 		reply(w, s, err)
+	})
+	mux.HandleFunc("GET /api/lines", func(w http.ResponseWriter, r *http.Request) {
+		v, err := src(r).lines()
+		reply(w, v, err)
 	})
 	watchRoutes(mux, src)
 	// What the dashboard shows, as a report a person or an agent reads without
@@ -131,8 +137,9 @@ func (s ctlSource) priority() *PriorityView {
 	return &v
 }
 func (s ctlSource) apis() []string {
-	return []string{"state", "jobs", "job", "series", "explain", "metrics", "priority", "trend", "why-slow", "forecast"}
+	return []string{"state", "jobs", "job", "series", "explain", "metrics", "priority", "trend", "why-slow", "forecast", "lines"}
 }
+func (s ctlSource) lines() (LinesView, error) { return s.c.linesView(s.c.now()) }
 func (s ctlSource) runs(from time.Time) ([]ledger.JobRun, error) {
 	return s.c.ledger.FinishedRuns(from, time.Time{})
 }

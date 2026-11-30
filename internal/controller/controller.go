@@ -75,6 +75,9 @@ type Controller struct {
 	// needsAt; only the decide loop touches them.
 	needs   []decide.Need
 	needsAt time.Time
+	// lines: GitHub's answers for /api/lines, shared by every viewer (lines.go).
+	linesOnce sync.Once
+	lines     *lineCaches
 	// hostMem: each host's physical memory as its agent last said (under mu).
 	// A measured run that held more than its host has is left out of an estimate.
 	hostMem     map[string]int64
