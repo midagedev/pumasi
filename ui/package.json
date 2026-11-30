@@ -1,0 +1,21 @@
+{
+  "name": "pumasi-ui",
+  "private": true,
+  "type": "module",
+  "description": "The pumasi dashboard (Svelte). `npm run build` writes internal/controller/web/next, which the binary embeds.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.3.2",
+    "@tsconfig/svelte": "5.0.9",
+    "@types/node": "24.19.4",
+    "svelte": "5.59.2",
+    "svelte-check": "4.7.8",
+    "typescript": "5.9.3",
+    "vite": "8.4.0"
+  }
+}

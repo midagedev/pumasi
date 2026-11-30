@@ -1,0 +1,63 @@
+/* pumasi Overview: one type scale, a restrained palette, light and dark. */
+:root {
+  --bg: #f7f6f2;
+  --card: #ffffff;
+  --ink: #1e2023;
+  --muted: #6b6f76;
+  --faint: #9a9da3;
+  --line: #e4e2dc;
+  --line-strong: #cfccc4;
+  --track: #eceae4;
+  --ok: #3d8b5f;
+  --bad: #c2463d;
+  --warn: #b7791f;
+  --run: #3b73b5;
+  --free: #dcdad3;
+  --other: #a9a59c;
+  --reserve: #c9c5bb;
+  --link: #2f64a8;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* the scale: 12 · 14 · 16 · 20 · 30 */
+  --fs-s: 12px;
+  --fs: 14px;
+  --fs-m: 16px;
+  --fs-l: 20px;
+  --fs-xl: 30px;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --bg: #131518;
+  --card: #1b1e22;
+  --ink: #e6e4df;
+  --muted: #9a9ea6;
+  --faint: #6f737a;
+  --line: #2b2f35;
+  --line-strong: #3c4148;
+  --track: #24282d;
+  --ok: #5aab7c;
+  --bad: #e0675d;
+  --warn: #d49a3c;
+  --run: #6b9fdc;
+  --free: #30343a;
+  --other: #6d6a63;
+  --reserve: #4a4c50;
+  --link: #7fb0ec;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); }
+body { font: var(--fs)/1.5 system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; font-variant-numeric: tabular-nums; -webkit-text-size-adjust: 100%; }
+a { color: var(--link); }
+button { font: inherit; color: inherit; cursor: pointer; }
+code, .mono { font-family: var(--mono); font-size: 0.92em; }
+.muted { color: var(--muted); }
+.bad { color: var(--bad); }
+.warn { color: var(--warn); }
+.ok { color: var(--ok); }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 6px 16px 6px 0; vertical-align: baseline; white-space: nowrap; }
+th { font-weight: 500; color: var(--muted); font-size: var(--fs-s); border-bottom: 1px solid var(--line-strong); }
+td { border-bottom: 1px solid var(--line); }
+.num { text-align: right; }
+.hscroll { overflow-x: auto; overflow-y: hidden; }
+.linkish { border: 0; background: none; padding: 0; color: var(--link); text-decoration: underline; font-size: var(--fs-s); }
