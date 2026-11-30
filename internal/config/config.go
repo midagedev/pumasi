@@ -44,8 +44,17 @@ type Config struct {
 	// CPUOvercommit: on a server that measures cpu pressure and has no cpu
 	// budget, the cpu its runners hold may add up to this many times its cores;
 	// cpu pressure stops placing there when the cores are in fact short.
-	// Memory is never overcommitted. Default DefaultCPUOvercommit; 1 = off.
+	// Memory is overcommitted only with memOvercommit. Default DefaultCPUOvercommit; 1 = off.
 	CPUOvercommit float64 `yaml:"cpuOvercommit"`
+	// MemOvercommit: on a server that measures memory pressure, the memory
+	// its runners' estimates hold may add up to this many times what it
+	// lends, as long as each new job's whole estimate still fits in what the
+	// machine has really free: what its runners use now, counting a runner
+	// whose job has not run size.Settle yet at its whole charge. Estimates
+	// are a job's largest run with a margin, and most runs use far less, so
+	// without it a host full of estimates sits mostly idle. Memory pressure
+	// still stops placing there. 1 = off (the default), at most 2.
+	MemOvercommit float64 `yaml:"memOvercommit"`
 	// Warm: the most runners a class keeps up without a job, so that its
 	// next jobs need not wait for one to come up. How many it keeps is
 	// learned from how its jobs came lately (decide.WarmCount); this is the
@@ -366,6 +375,9 @@ func (c *Config) defaults() {
 	if c.CPUOvercommit == 0 {
 		c.CPUOvercommit = DefaultCPUOvercommit
 	}
+	if c.MemOvercommit == 0 {
+		c.MemOvercommit = 1
+	}
 	if c.Warm == nil {
 		w := DefaultWarm
 		c.Warm = &w
@@ -497,6 +509,9 @@ func (c *Config) validate() error {
 	}
 	if c.CPUOvercommit < 1 || c.CPUOvercommit > 4 {
 		return fmt.Errorf("cpuOvercommit must be from 1 (off) to 4")
+	}
+	if c.MemOvercommit < 1 || c.MemOvercommit > 2 {
+		return fmt.Errorf("memOvercommit must be from 1 (off) to 2")
 	}
 	if *c.Warm < 0 || *c.Warm > 32 {
 		return fmt.Errorf("warm must be from 0 (off) to 32")

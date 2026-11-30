@@ -356,15 +356,33 @@ func (a *Agent) Snapshot() api.Snapshot {
 
 var errOverBudget = errors.New("over budget")
 
+// memShare is how many times its memory budget the agent lets runners'
+// estimates add up to: what the controller asks (its memOvercommit, which
+// it checks against what is really free), at most 2, and never on a
+// desktop, whose person was promised the budget.
+func memShare(kind string, asked float64) float64 {
+	if kind == "desktop" || asked <= 1 {
+		return 1
+	}
+	return min(asked, 2)
+}
+
 const lostRebooted = api.LostRebooted
 
-// Start launches one runner. It refuses when the agent's own budget would be exceeded.
+// Start launches one runner. It refuses when the agent's own budget would be
+// exceeded, its runners counted as the request's Holds say the controller
+// counts them now, the others as they were started.
 func (a *Agent) Start(ctx context.Context, req api.StartRequest) (api.Runner, error) {
 	received := a.now() // before waiting for other starts: queueing here is part of provisioning
 	a.opMu.Lock()
 	defer a.opMu.Unlock()
 
 	a.dataMu.Lock()
+	for _, h := range req.Holds {
+		if r, ok := a.recs[h.Name]; ok && h.CPUs > 0 && h.MemBytes > 0 {
+			r.CPUs, r.MemBytes = h.CPUs, h.MemBytes
+		}
+	}
 	var cpus float64
 	var mem int64
 	for _, r := range a.recs {
@@ -377,7 +395,7 @@ func (a *Agent) Start(ctx context.Context, req api.StartRequest) (api.Runner, er
 		a.dataMu.Unlock()
 		return api.Runner{}, fmt.Errorf("runner %s exists", req.Name)
 	}
-	if (a.cfg.BudgetCPUs > 0 && cpus+req.CPUs > a.cfg.BudgetCPUs+1e-9) || (a.cfg.BudgetMem > 0 && mem+req.MemBytes > a.cfg.BudgetMem) {
+	if (a.cfg.BudgetCPUs > 0 && cpus+req.CPUs > a.cfg.BudgetCPUs+1e-9) || (a.cfg.BudgetMem > 0 && float64(mem+req.MemBytes) > float64(a.cfg.BudgetMem)*memShare(a.cfg.Kind, req.MemShare)) {
 		a.dataMu.Unlock()
 		return api.Runner{}, fmt.Errorf("%w: in use %.1f cpus/%d bytes, budget %.1f/%d, asked %.1f/%d",
 			errOverBudget, cpus, mem, a.cfg.BudgetCPUs, a.cfg.BudgetMem, req.CPUs, req.MemBytes)

@@ -256,3 +256,67 @@ func TestForgottenAgentWritesNothing(t *testing.T) {
 		t.Fatalf("written after Forget: %v", left)
 	}
 }
+
+// The memory budget holds estimates to it, or to MemShare times it when the
+// controller asks (at most 2, never on a desktop).
+func TestStartMemShare(t *testing.T) {
+	ctx := context.Background()
+	start := func(a *Agent, name string, mem int64, share float64) error {
+		_, err := a.Start(ctx, api.StartRequest{Name: name, Class: "c", CPUs: 0.5, MemBytes: mem, MemShare: share, Image: "img", JITConfig: "x"})
+		return err
+	}
+	a := testAgent(&fakeDriver{cs: map[string]Container{}, listening: map[string]time.Time{}})
+	if err := start(a, "r1", 3<<30, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := start(a, "r2", 2<<30, 0); !errors.Is(err, errOverBudget) {
+		t.Fatalf("5G over a 4G budget without a share: err %v", err)
+	}
+	if err := start(a, "r2", 2<<30, 1.5); err != nil {
+		t.Fatalf("5G within 1.5 times 4G: %v", err)
+	}
+	if err := start(a, "r3", 4<<30, 9); !errors.Is(err, errOverBudget) {
+		t.Fatalf("9G is over 2 times 4G however much is asked: err %v", err)
+	}
+	if memShare("desktop", 1.5) != 1 || memShare("", 0) != 1 || memShare("server", 3) != 2 {
+		t.Fatal("memShare: desktop 1, none 1, capped at 2")
+	}
+}
+
+// A runner started for the largest job its class might get is counted, once
+// it has a job, at that job's size. The agent's budget check counts it as
+// the controller's start request says, not as it was started: three runners
+// started at 6.6G that hold 3G jobs leave room for a fourth on 16G.
+func TestStartCountsRunnersAsTheControllerDoes(t *testing.T) {
+	ctx := context.Background()
+	a := New(Config{Host: "h1", BudgetCPUs: 12, BudgetMem: 16 << 30}, &fakeDriver{cs: map[string]Container{}, listening: map[string]time.Time{}},
+		&CgroupMeter{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	const big, job = 6600 << 20, 3 << 30
+	start := func(name string, holds ...api.Hold) error {
+		_, err := a.Start(ctx, api.StartRequest{Name: name, Class: "e2e", CPUs: 1.1, MemBytes: big, Holds: holds, Image: "img", JITConfig: "x"})
+		return err
+	}
+	if err := errors.Join(start("r1"), start("r2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := start("r3"); !errors.Is(err, errOverBudget) {
+		t.Fatalf("a third at 6.6G over 16G, the first two counted as started: err %v", err)
+	}
+	now := []api.Hold{{Name: "r1", CPUs: 1.1, MemBytes: job}, {Name: "r2", CPUs: 1.1, MemBytes: job},
+		{Name: "gone", CPUs: 9, MemBytes: 99 << 30}, // not a runner here: nothing to count
+		{Name: "r2"}} // no size said: it keeps what it has
+	if err := start("r3", now...); err != nil {
+		t.Fatalf("a third at 6.6G beside two that hold 3G jobs: %v", err)
+	}
+	got := map[string]int64{}
+	for _, r := range a.Snapshot().Runners {
+		got[r.Name] = r.MemBytes
+	}
+	if got["r1"] != job || got["r2"] != job || got["r3"] != big {
+		t.Fatalf("runners are counted at %v", got)
+	}
+	// A job larger than its runner was started for counts for more.
+	if err := start("r4", api.Hold{Name: "r1", CPUs: 1.1, MemBytes: 8 << 30}); !errors.Is(err, errOverBudget) {
+		t.Fatalf("8G + 3G + 6.6G + 6.6G over 16G: err %v", err)
+	}
+}

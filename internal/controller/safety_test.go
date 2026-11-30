@@ -209,7 +209,7 @@ func (r *rig) runner(name string) {
 	if err := r.ledger.InsertRunner(name, "small", "linux/docker", "h1", *r.now, size.Estimate{}); err != nil {
 		r.t.Fatal(err)
 	}
-	if !r.launch(context.Background(), name, decide.Start{Class: "small", Host: "h1"}, *r.now, 0, 0) {
+	if !r.launch(context.Background(), name, decide.Start{Class: "small", Host: "h1"}, *r.now, 0, 0, nil) {
 		r.t.Fatal("launch did not finish")
 	}
 	r.ag.Sample(context.Background())
@@ -338,7 +338,7 @@ func TestLaunchOnAHostThatLeft(t *testing.T) {
 	if err := r.ledger.InsertRunner("small-h9-cccc", "small", "linux/docker", "h9", *r.now, size.Estimate{}); err != nil {
 		t.Fatal(err)
 	}
-	r.launch(context.Background(), "small-h9-cccc", decide.Start{Class: "small", Host: "h9"}, *r.now, 0, 0)
+	r.launch(context.Background(), "small-h9-cccc", decide.Start{Class: "small", Host: "h9"}, *r.now, 0, 0, nil)
 	if got := r.state("small-h9-cccc"); got != "failed+removed" {
 		t.Fatalf("ledger %s", got)
 	}
@@ -364,7 +364,7 @@ func TestStartThatWasNotAnsweredIsNotWrittenOff(t *testing.T) {
 		return true
 	}
 	r.answer.Store(&lost)
-	r.start(context.Background(), decide.Start{Class: "small", Host: "h1"}, *r.now)
+	r.start(context.Background(), decide.Start{Class: "small", Host: "h1"}, *r.now, nil)
 	r.starts.Wait()
 	live, _ := r.ledger.LiveRunners()
 	if len(live) != 1 || live[0].State != "starting" {
@@ -392,7 +392,7 @@ func TestStartThatWasNotAnsweredAndNeverShows(t *testing.T) {
 		return true
 	}
 	r.answer.Store(&lost)
-	r.start(context.Background(), decide.Start{Class: "small", Host: "h1"}, *r.now)
+	r.start(context.Background(), decide.Start{Class: "small", Host: "h1"}, *r.now, nil)
 	r.starts.Wait()
 	live, _ := r.ledger.LiveRunners()
 	name := live[0].Name
@@ -413,7 +413,7 @@ func TestNewRunnerIsNotMissingFromAnOlderSnapshot(t *testing.T) {
 	r := newRig(t)
 	ctx := context.Background()
 	r.refreshHosts(ctx, *r.now) // the snapshot of this round: no runners
-	r.start(ctx, decide.Start{Class: "small", Host: "h1"}, *r.now)
+	r.start(ctx, decide.Start{Class: "small", Host: "h1"}, *r.now, nil)
 	r.starts.Wait()
 	live, _ := r.ledger.LiveRunners()
 	name := live[0].Name

@@ -81,6 +81,18 @@ func writeControllerFamilies(w io.Writer, st State, totals []ledger.JobTotal) {
 		sample("pumasi_jobs_waiting_oldest_seconds", float64(q.OldestSeconds), l("class", q.Class))
 	}
 
+	family("pumasi_jobs_untaken", "gauge", "Jobs GitHub holds for an overflow class's labels that no runner has taken.")
+	family("pumasi_jobs_untaken_oldest_seconds", "gauge", "How long the oldest of them has waited.")
+	untaken, oldest := map[string]int{}, map[string]int64{}
+	for _, j := range st.Untaken {
+		untaken[j.Class]++
+		oldest[j.Class] = max(oldest[j.Class], j.WaitedSeconds)
+	}
+	for _, o := range st.Overflow {
+		sample("pumasi_jobs_untaken", float64(untaken[o.Class]), l("class", o.Class))
+		sample("pumasi_jobs_untaken_oldest_seconds", float64(oldest[o.Class]), l("class", o.Class))
+	}
+
 	family("pumasi_overflow_take", "gauge", "How many jobs an overflow class may hold at once right now.")
 	family("pumasi_overflow_held", "gauge", "How many jobs an overflow class holds (waiting for a runner here, or running).")
 	for _, o := range st.Overflow {

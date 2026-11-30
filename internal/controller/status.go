@@ -25,6 +25,11 @@ type Status struct {
 	Links map[string]Link `json:"links,omitempty"`
 	// Overflow: the classes that take only what fits, and how many jobs each takes now.
 	Overflow []Overflow `json:"overflow,omitempty"`
+	// Untaken: jobs GitHub holds for an overflow class's labels that no
+	// runner has taken, as GitHub answered at UntakenAt (untaken.go).
+	Untaken     []JobWait `json:"untaken,omitempty"`
+	UntakenAt   time.Time `json:"untakenAt,omitzero"`
+	UntakenNote string    `json:"untakenNote,omitempty"`
 	// Warnings: what is not a problem of the moment but of the setup (exposure.go).
 	Warnings []string `json:"warnings,omitempty"`
 	// Line: each job that waited for room in the last round, in the order of
@@ -131,6 +136,7 @@ func (c *Controller) setStatus(snap decide.Snapshot, plan decide.Plan, expect ma
 			st.Overflow = append(st.Overflow, Overflow{Class: cl.cfg.Name, Take: int(cl.take.Load()), Held: int(cl.held.Load()), After: cl.cfg.After})
 		}
 	}
+	st.Untaken, st.UntakenAt, st.UntakenNote = c.untakenNow()
 	c.mu.Lock()
 	c.status = st
 	c.mu.Unlock()

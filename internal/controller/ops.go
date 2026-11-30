@@ -863,6 +863,12 @@ func (c *Controller) githubGet(ctx context.Context, path string, out any) error 
 		return err
 	}
 	defer resp.Body.Close()
+	// What the credential has left this hour, for the asking that can wait (untaken.go).
+	if left, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Remaining"), 10, 64); err == nil {
+		reset, _ := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64)
+		c.ghLeft.Store(left + 1)
+		c.ghReset.Store(reset)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return ghError{resp.StatusCode, fmt.Sprintf("GET %s: %s", path, resp.Status)}
 	}

@@ -40,8 +40,12 @@ type Controller struct {
 	cfg                  *config.Config
 	gh                   github
 	auth                 ghauth.Auth
-	ledger               *ledger.Ledger
-	log                  *slog.Logger
+	// ghLeft: the REST calls GitHub last said the credential has left, plus
+	// one (0 = not said yet); ghReset: when that count starts over (unix).
+	ghLeft, ghReset atomic.Int64
+	untaken         untaken
+	ledger          *ledger.Ledger
+	log             *slog.Logger
 	// ListenerLog receives the scale set listener's own lines (one per long poll).
 	ListenerLog *slog.Logger
 	ev          *EventLog
@@ -311,6 +315,7 @@ func (c *Controller) Run(ctx context.Context, distDir string) error {
 	}
 	go c.book.deliver(ctx)
 	go c.factsLoop(ctx)
+	go c.untakenLoop(ctx)
 	// Quarantine lives in this process; one left open by an earlier controller is over.
 	if open, err := c.ledger.OpenIncidents(); err == nil {
 		for _, in := range open {
@@ -609,8 +614,9 @@ func (c *Controller) Evaluate(ctx context.Context) {
 	c.reportReboots(now)
 	// Starts run in the background: a slow `docker run` on one host must not hold
 	// up placement elsewhere. The ledger row exists before Evaluate returns.
+	holds := hostHolds(snap)
 	for _, s := range plan.Start {
-		c.start(ctx, s, now)
+		c.start(ctx, s, now, holds[s.Host])
 	}
 	c.setTakes(snap, plan)
 	c.recordDefers(plan.Defer, now)
@@ -736,6 +742,7 @@ func (c *Controller) syncRunners(ctx context.Context, live []ledger.Runner) []de
 			memNow := cmp.Or(ar.MemWork, ar.MemCurrent)
 			dr.Watched = est.Watched(dr.JobStartedAt, now)
 			dr.CPUs, dr.MemBytes = size.Charge(est, ar.CPUNow, memNow, dr.Watched)
+			dr.UsedMem = memNow
 			if lr.EstCPUs > 0 {
 				dr.MeasuredCPUs = size.MeasuredCPUs(est, ar.CPUNow)
 			}
@@ -840,7 +847,7 @@ func (c *Controller) recordUsage(r api.Runner) {
 func (c *Controller) decideSnapshot(now time.Time, runners []decide.Runner) decide.Snapshot {
 	s := decide.Snapshot{Now: now, Runners: runners, PSICPUThreshold: c.cfg.PSICPUThreshold, PSIMemThreshold: c.cfg.PSIMemThreshold,
 		PSIIOThreshold: c.cfg.PSIIOThreshold, MaxStarting: c.cfg.MaxStarting,
-		HeadStart: c.cfg.PriorityHeadStart, BlindHold: size.BlindHold, CPUOvercommit: c.cfg.CPUOvercommit,
+		HeadStart: c.cfg.PriorityHeadStart, BlindHold: size.BlindHold, CPUOvercommit: c.cfg.CPUOvercommit, MemOvercommit: c.cfg.MemOvercommit,
 		ProvisionTimeout: c.cfg.ProvisionTimeout, IdleTimeout: c.cfg.IdleTimeout, HostLostAfter: c.cfg.HostLostAfter,
 		PressureGrace: c.cfg.PressureGrace}
 	for _, h := range c.hosts {
@@ -1315,8 +1322,24 @@ func (c *Controller) release(ctx context.Context, name string, lr ledger.Runner,
 	return false
 }
 
-// start records the runner and launches it in the background.
-func (c *Controller) start(ctx context.Context, s decide.Start, now time.Time) {
+// hostHolds is what placement counted each host's runners at in a snapshot,
+// for the agents: each checks a start against its own budget, and a runner
+// is counted at its job's size once it has one, not at what it was started
+// with. Without this the two sums part, and the agent refuses, round after
+// round, a runner the controller has room for.
+func hostHolds(s decide.Snapshot) map[string][]api.Hold {
+	out := map[string][]api.Hold{}
+	for _, r := range s.Runners {
+		if r.Container == "exited" || r.CPUs <= 0 || r.MemBytes <= 0 {
+			continue
+		}
+		out[r.Host] = append(out[r.Host], api.Hold{Name: r.Name, CPUs: r.CPUs, MemBytes: r.MemBytes})
+	}
+	return out
+}
+
+// start records the runner and launches it in the background. holds: see hostHolds.
+func (c *Controller) start(ctx context.Context, s decide.Start, now time.Time, holds []api.Hold) {
 	name := fmt.Sprintf("%s-%s-%s", s.Class, s.Host, uuid.NewString()[:8])
 	c.log.Info(fmt.Sprintf("start %s on %s  %s  (%s)", s.Class, s.Host, s.Reason, name))
 	c.decision(now, s.Class, s.Host, "start", name, s.Reason)
@@ -1346,7 +1369,7 @@ func (c *Controller) start(ctx context.Context, s decide.Start, now time.Time) {
 	c.starts.Add(1)
 	go func() {
 		defer c.starts.Done()
-		answered := c.launch(ctx, name, s, now, limCPUs, limMem)
+		answered := c.launch(ctx, name, s, now, limCPUs, limMem, holds)
 		c.mu.Lock()
 		if _, ok := c.inflight[name]; ok && answered {
 			c.inflight[name] = time.Now()
@@ -1359,7 +1382,7 @@ func (c *Controller) start(ctx context.Context, s decide.Start, now time.Time) {
 // reports whether the outcome is known. When the agent did not answer (a
 // timeout, a connection that broke), the runner may still come up: its row
 // stays "starting" and the provision timeout closes it if it never shows.
-func (c *Controller) launch(ctx context.Context, name string, s decide.Start, now time.Time, limCPUs float64, limMem int64) bool {
+func (c *Controller) launch(ctx context.Context, name string, s decide.Start, now time.Time, limCPUs float64, limMem int64, holds []api.Hold) bool {
 	cl := c.classByName(s.Class)
 	h := c.hostByName(s.Host)
 	fail := func(reason string) bool {
@@ -1388,7 +1411,7 @@ func (c *Controller) launch(ctx context.Context, name string, s decide.Start, no
 	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	_, err = h.agent.Start(cctx, api.StartRequest{Name: name, Class: s.Class, CPUs: cmp.Or(s.CPUs, cl.cfg.CPUs),
-		MemBytes: cmp.Or(s.MemBytes, int64(cl.cfg.Memory)), LimitCPUs: limCPUs, LimitMem: limMem, Image: c.cfg.Image, JITConfig: jit.EncodedJITConfig,
+		MemBytes: cmp.Or(s.MemBytes, int64(cl.cfg.Memory)), LimitCPUs: limCPUs, LimitMem: limMem, MemShare: c.cfg.MemOvercommit, Holds: holds, Image: c.cfg.Image, JITConfig: jit.EncodedJITConfig,
 		Driver: cl.cfg.Driver, Mounts: cl.cfg.Mounts, WorkDir: workDir, InnerDocker: cl.cfg.Docker == "inside",
 		Env: cl.cfg.Env, Path: cl.cfg.Path})
 	var se *api.StatusError

@@ -61,6 +61,7 @@ Nobody writes down how much a job uses. pumasi measures it and places the next r
 - **CPU is shared, memory is not.** Short of CPU, a job only slows down; short of memory, it dies. So on a server (Linux) that measures CPU pressure (PSI), when `budget` has no cpu, what runners hold in CPU can go up to 1.5 times the cores (`cpuOvercommit`).
   When cores really run short and CPU pressure goes over 40%, that host gets no new runners. Memory stays strict. This does not apply to desktops, hosts with a cpu `budget`, or hosts without PSI (Mac, Windows).
   It shows in the start reason as `cores shared: runners hold 20.0cpu of 14.0 there, cpu pressure 12`. To turn it off, `cpuOvercommit: 1`.
+  **Memory can be shared too, if you ask (`memOvercommit`, off by default, at most 2).** An estimate is a job's largest run plus 20%, and most runs use far less: a host can be full of estimates while its runners use a fifth of it, and a big job waits for room nobody uses. With `memOvercommit: 1.5`, on a Linux server that measures memory pressure, estimates may hold up to 1.5 times what the host lends, but a new job is placed only where **its whole estimate fits in what is really free**: what the host lends less what its runners use now. A runner whose job started less than 3 minutes ago, or has no job yet, counts at its whole estimate, and so does every runner placed in the same pass. Memory pressure over 10% still closes the host. Not on desktops, Macs or Windows.
   On a host with a cpu `budget` and no cpu pressure to show (Mac, Windows, a desktop without PSI), a job measured in earlier runs counts its measured cores against the budget, not its estimate with the 20% margin; memory stays strict. The start reason says `its measured 4.4 cores count, not 5.3 with the margin: mac lends a cpu budget and shows no cpu pressure`.
 - **Runners are started ahead (`warm`).** If a runner starts only after a job comes, every job waits the 8–10 seconds a runner takes to boot. So when room is left over, a few runners per class are kept up with no job, and GitHub hands them the next job at once.
   How many is learned from how many jobs of that class came at once over the last 30 minutes (0 for a class that came only once). Each holds as much room as the class's largest recent job, and stops to give way when a job of another class waits for that room.
@@ -245,9 +246,13 @@ Three uses:
 
 What you lose:
 
-- **Jobs it didn't take are not in pumasi.** Jobs not assigned don't come with GitHub's statistics either. Wait counts, wait incidents and [priority](#job-priority) exist only for the jobs this class **took**.
+- **Jobs it didn't take are not in pumasi's line.** GitHub says nothing of them to the class (no message, and its statistics count none). The line, the reasons, when a job is expected to start and [priority](#job-priority) exist only for the jobs this class **took**.
   `pumasi status` shows such classes separately in the `OVERFLOW` table (`TAKES` how many it can hold now, `HOLDS` how many it holds).
-- **If no other runner can take them, jobs wait on GitHub out of sight.** Turning on `overflow` for a class with no other runner on the same labels gains nothing and only hides the wait.
+- **If no other runner can take them, they wait at GitHub, and pumasi counts them there.** While a class has `overflow`, the controller asks GitHub's REST API which jobs are queued and keeps those whose `runs-on` labels an `overflow` class serves and that it was not given: `UNTAKEN` in `pumasi status`, `untaken` in `/api/state` (each job with its labels, the classes it may come to and how long it has waited), `pumasi_jobs_untaken{class}` in `/metrics`. Past `waitAlert` they are a problem (`job-untaken`), like jobs that wait here.
+  - It needs a credential that can read the repository's Actions (the one that registers runners can). Under an organization it asks about the repositories it has run jobs of in the last day.
+  - The count is at most a few minutes old. GitHub has no list of queued jobs, so the queued and running runs are listed and each run's jobs asked for; a run is asked again when GitHub says it changed. The asking spends at most about 600 calls an hour, slows down past that, and stops while the credential has fewer than 500 calls left (`untakenNote` says so, and how many of a repository's runs were past the first hundred).
+  - A job queued for under 45 seconds is not counted: GitHub may still be giving it to a runner.
+  - Turning on `overflow` for a class with no other runner on the same labels still gains nothing: the jobs wait either way, and there they wait outside the line.
 - **When `pumasi up` is off, jobs don't flow on at once.** While there was no controller to tell the number, jobs waited `queued` even with the fixed runner idle, and went to the fixed runner only after 5 minutes (measured once). Keep the controller running [as a service](#keeping-the-controller-running), and when taking it down for long, use `pumasi down` (deletes the scale sets).
 - **The number is as of when it asked.** If another class takes room after it asked, a job it took can wait here for a while, and the same happens when a never-seen job turns out bigger than expected.
 
@@ -377,7 +382,7 @@ Writes from the screen follow the rules above as well: they are recorded as `web
 
 | Path | Content |
 |---|---|
-| `/api/state` | hosts · runners · waiting · overflow · measured job sizes · incidents · warnings · classes · the paths this server answers (`api`) |
+| `/api/state` | hosts · runners · waiting · overflow · untaken (jobs at GitHub no runner has taken) · measured job sizes · incidents · warnings · classes · the paths this server answers (`api`) |
 | `/api/explain` | The text version of the picture above: open problems and the next command (or config key) for each, the line's order and reasons, hosts, runners, overflow. `?format=json` gives the same as findings |
 | `/api/jobs` | The last 50 jobs |
 | `/api/job?runner=` | One runner's decision history and end of log |
@@ -387,7 +392,7 @@ Writes from the screen follow the rules above as well: they are recorded as `web
 | `POST /api/expedite` `{"job": "…", "name": "…"}` · `DELETE /api/expedite?job=…` | [Expedite](#one-job-to-the-front-pumasi-expedite) / release. 404 and the reason if not found |
 | `POST /api/mode` `{"name": "high-only", "for": "30m"}` · `{"name": "normal"}` | [Mode](#high-jobs-only-for-a-while-pumasi-mode) |
 | `POST /api/priority/rules` `{"match": {…}, "level": "high", "for": "2h"}` · `PUT`·`DELETE /api/priority/rules/{id}` | [Runtime rules](#runtime-rules-pumasi-priority-addrm) |
-| `/metrics` | OpenMetrics (Prometheus). Host and runner figures (`pumasi_host_*`, `pumasi_runner_*`) and the controller's: `pumasi_host_reachable`, `pumasi_runners{class,host,state}`, `pumasi_jobs_waiting{class}`, `pumasi_jobs_waiting_oldest_seconds`, `pumasi_overflow_take`/`_held`, `pumasi_incidents_open`, `pumasi_jobs_total{class,result}`, `pumasi_job_seconds_total{class,result}` (only ever increase while the ledger lasts) |
+| `/metrics` | OpenMetrics (Prometheus). Host and runner figures (`pumasi_host_*`, `pumasi_runner_*`) and the controller's: `pumasi_host_reachable`, `pumasi_runners{class,host,state}`, `pumasi_jobs_waiting{class}`, `pumasi_jobs_waiting_oldest_seconds`, `pumasi_jobs_untaken{class}`, `pumasi_jobs_untaken_oldest_seconds`, `pumasi_overflow_take`/`_held`, `pumasi_incidents_open`, `pumasi_jobs_total{class,result}`, `pumasi_job_seconds_total{class,result}` (only ever increase while the ledger lasts) |
 
 ## Keeping the controller running
 

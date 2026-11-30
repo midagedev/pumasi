@@ -175,18 +175,54 @@ func printStatus(w io.Writer, s controller.State) {
 
 	if len(s.Overflow) > 0 {
 		// These classes take only what fits. Jobs beyond that go to other
-		// runners of the same labels, or wait at GitHub where pumasi does not
-		// see them: WAITING counts only what the class took.
+		// runners of the same labels, or wait at GitHub: WAITING counts only
+		// what the class took, UNTAKEN the ones still at GitHub.
 		fmt.Fprintln(w)
 		fmt.Fprintln(tw, "OVERFLOW\tTAKES\tHOLDS\tNOTE")
 		for _, o := range s.Overflow {
-			note := "takes only what fits now; jobs beyond that are not seen here (other runners of its labels get them, or they wait at GitHub)"
+			note := "takes only what fits now; jobs beyond that go to other runners of its labels, or wait at GitHub (UNTAKEN)"
 			if o.After != "" {
 				note = "offers room only while " + o.After + " has none; " + note
 			}
 			fmt.Fprintf(tw, "%s\t%d\t%d\t%s\n", o.Class, o.Take, o.Held, note)
 		}
 		tw.Flush()
+	}
+
+	if len(s.Untaken) > 0 {
+		// Jobs GitHub holds for an overflow class's labels that no runner has
+		// taken: one line a class, the oldest job's wait.
+		type row struct {
+			n      int
+			oldest int64
+			with   []string
+		}
+		by := map[string]*row{}
+		var order []string
+		for _, j := range s.Untaken {
+			r := by[j.Class]
+			if r == nil {
+				r = &row{with: j.Classes}
+				by[j.Class] = r
+				order = append(order, j.Class)
+			}
+			r.n++
+			r.oldest = max(r.oldest, j.WaitedSeconds)
+		}
+		fmt.Fprintln(w)
+		fmt.Fprintln(tw, "UNTAKEN\tJOBS\tOLDEST\tNOTE")
+		for _, c := range order {
+			r := by[c]
+			note := "wait at GitHub: no runner of their labels has taken them"
+			if len(r.with) > 1 {
+				note += " (" + strings.Join(r.with, ", ") + " may)"
+			}
+			fmt.Fprintf(tw, "%s\t%d\t%s\t%s\n", c, r.n, (time.Duration(r.oldest) * time.Second).Round(time.Second), note)
+		}
+		tw.Flush()
+	}
+	if s.UntakenNote != "" {
+		fmt.Fprintf(w, "jobs waiting at GitHub: %s\n", s.UntakenNote)
 	}
 
 	if len(s.Sizes) > 0 {
