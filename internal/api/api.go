@@ -120,6 +120,11 @@ type StartRequest struct {
 	MemBytes  int64   `json:"memBytes"`
 	LimitCPUs float64 `json:"limitCpus,omitempty"`
 	LimitMem  int64   `json:"limitMem,omitempty"`
+	// MemShare: the controller places memory estimates up to this many times
+	// the host's memory budget (its memOvercommit), checking each start
+	// against what is really free. The agent holds its own budget check to
+	// the same factor, at most 2, and never on a desktop. 0 or 1 = none.
+	MemShare  float64 `json:"memShare,omitempty"`
 	Image     string  `json:"image"`
 	JITConfig string  `json:"jitConfig"`
 	// docker | native. Empty = the host's own way (Linux: docker; macOS, Windows: native).

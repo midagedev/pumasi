@@ -256,3 +256,29 @@ func TestForgottenAgentWritesNothing(t *testing.T) {
 		t.Fatalf("written after Forget: %v", left)
 	}
 }
+
+// The memory budget holds estimates to it, or to MemShare times it when the
+// controller asks (at most 2, never on a desktop).
+func TestStartMemShare(t *testing.T) {
+	ctx := context.Background()
+	start := func(a *Agent, name string, mem int64, share float64) error {
+		_, err := a.Start(ctx, api.StartRequest{Name: name, Class: "c", CPUs: 0.5, MemBytes: mem, MemShare: share, Image: "img", JITConfig: "x"})
+		return err
+	}
+	a := testAgent(&fakeDriver{cs: map[string]Container{}, listening: map[string]time.Time{}})
+	if err := start(a, "r1", 3<<30, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := start(a, "r2", 2<<30, 0); !errors.Is(err, errOverBudget) {
+		t.Fatalf("5G over a 4G budget without a share: err %v", err)
+	}
+	if err := start(a, "r2", 2<<30, 1.5); err != nil {
+		t.Fatalf("5G within 1.5 times 4G: %v", err)
+	}
+	if err := start(a, "r3", 4<<30, 9); !errors.Is(err, errOverBudget) {
+		t.Fatalf("9G is over 2 times 4G however much is asked: err %v", err)
+	}
+	if memShare("desktop", 1.5) != 1 || memShare("", 0) != 1 || memShare("server", 3) != 2 {
+		t.Fatal("memShare: desktop 1, none 1, capped at 2")
+	}
+}

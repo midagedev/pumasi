@@ -1389,7 +1389,7 @@ func (c *Controller) launch(ctx context.Context, name string, s decide.Start, no
 	cctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	_, err = h.agent.Start(cctx, api.StartRequest{Name: name, Class: s.Class, CPUs: cmp.Or(s.CPUs, cl.cfg.CPUs),
-		MemBytes: cmp.Or(s.MemBytes, int64(cl.cfg.Memory)), LimitCPUs: limCPUs, LimitMem: limMem, Image: c.cfg.Image, JITConfig: jit.EncodedJITConfig,
+		MemBytes: cmp.Or(s.MemBytes, int64(cl.cfg.Memory)), LimitCPUs: limCPUs, LimitMem: limMem, MemShare: c.cfg.MemOvercommit, Image: c.cfg.Image, JITConfig: jit.EncodedJITConfig,
 		Driver: cl.cfg.Driver, Mounts: cl.cfg.Mounts, WorkDir: workDir, InnerDocker: cl.cfg.Docker == "inside",
 		Env: cl.cfg.Env, Path: cl.cfg.Path})
 	var se *api.StatusError
