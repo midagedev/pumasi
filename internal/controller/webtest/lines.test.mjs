@@ -2,7 +2,7 @@
 // node --test internal/controller/webtest/
 import test from "node:test";
 import assert from "node:assert/strict";
-import { lineLayout, offPumasi, lineCounts, edgesWord, FOLDED, OPEN } from "../web/js/lines.js";
+import { lineLayout, offPumasi, lineCounts, edgesWord, FOLDED, OPEN } from "../web/classic/js/lines.js";
 
 const st = (id, depth, status, needs = [], jobs = []) => ({ id, name: id, depth, status, needs, jobs });
 const line = {

@@ -12,7 +12,9 @@ import (
 	"github.com/midagedev/pumasi/internal/ledger"
 )
 
-// The dashboard: static files, no build step, nothing fetched from elsewhere.
+// The dashboard: static files, nothing fetched from elsewhere. web/classic
+// is the page at / (and at /classic/); web/next is the page that replaces
+// it, built from ui/ and committed, at /next/ until it does.
 //
 //go:embed web
 var webFiles embed.FS
@@ -49,13 +51,23 @@ type dashSource interface {
 // have a click on this machine write (embed_test.go).
 func webMux(src func(*http.Request) dashSource) *http.ServeMux {
 	mux := http.NewServeMux()
-	static, _ := fs.Sub(webFiles, "web")
-	files := http.FileServerFS(static)
-	mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
-		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
-		files.ServeHTTP(w, r)
-	}))
+	page := func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
+			w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+			h.ServeHTTP(w, r)
+		})
+	}
+	classic, _ := fs.Sub(webFiles, "web/classic")
+	next, _ := fs.Sub(webFiles, "web/next")
+	mux.Handle("GET /", page(http.FileServerFS(classic)))
+	mux.Handle("GET /classic/", page(http.StripPrefix("/classic", http.FileServerFS(classic))))
+	mux.Handle("GET /next/", page(http.StripPrefix("/next", http.FileServerFS(next))))
+	// the classic page asks for api/… beside itself: the same API, each
+	// method on its own (a pattern for every method would clash with GET /)
+	for _, m := range []string{"GET", "POST", "DELETE"} {
+		mux.Handle(m+" /classic/api/", http.StripPrefix("/classic", mux))
+	}
 	mux.HandleFunc("GET /api/live", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, src(r).live()) })
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		s := src(r)

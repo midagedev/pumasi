@@ -2,7 +2,7 @@
 // node --test internal/controller/webtest/
 import test from "node:test";
 import assert from "node:assert/strict";
-import { markField, keepFields, putFields, clearFields } from "../web/js/util.js";
+import { markField, keepFields, putFields, clearFields } from "../web/classic/js/util.js";
 
 // A field as the panel draws it, and a root to find fields in: enough of
 // the DOM for the fields' values, caret and focus.

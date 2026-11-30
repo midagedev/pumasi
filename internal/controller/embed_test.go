@@ -12,8 +12,10 @@ import (
 )
 
 // A host page mounts the dashboard under a path of its own, through a proxy
-// that strips it: every file and every API the page asks for is relative, so
-// it lands under the same path. A page of the same origin may frame it.
+// that strips it: every file and every API the classic page asks for is
+// relative, so it lands under the same path (its api/ beside it, at
+// /classic/api/, is the same API). A page of the same origin may frame it.
+// app_test.go does the same for the page at /.
 func TestDashboardUnderASubPath(t *testing.T) {
 	const prefix = "/x/y/pumasi"
 	srv := httptest.NewServer(http.StripPrefix(prefix, NewDemo(1).Handler()))
@@ -28,7 +30,7 @@ func TestDashboardUnderASubPath(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return resp, string(b)
 	}
-	base, _ := url.Parse(srv.URL + prefix + "/?embed=1&theme=dark")
+	base, _ := url.Parse(srv.URL + prefix + "/classic/?embed=1&theme=dark")
 	resp, page := get(base.String())
 	if resp.StatusCode != 200 || !strings.Contains(page, `<canvas id="scene"`) {
 		t.Fatalf("index under %s: %d", prefix, resp.StatusCode)
@@ -151,5 +153,22 @@ func TestWritesBehindAProxy(t *testing.T) {
 	code, body := mode(with)
 	if code != 200 || !strings.Contains(body, `"by":"web alice@127.0.0.1"`) {
 		t.Errorf("a proxy with the token: %d %s", code, body)
+	}
+	// the classic page writes to api/ beside it: /classic/api/, the same API with the same guard
+	resp, err := http.Post(without.URL+"/x/y/pumasi/classic/api/mode", "application/json", strings.NewReader(`{"name":"normal"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Errorf("the classic page's write without the token: %d", resp.StatusCode)
+	}
+	resp, err = http.Post(with.URL+"/x/y/pumasi/classic/api/mode", "application/json", strings.NewReader(`{"name":"normal"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Errorf("the classic page's write with the token: %d", resp.StatusCode)
 	}
 }

@@ -2,7 +2,7 @@
 // It sits outside web/ so that it is not served with the dashboard.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { expectText, expressRow, hostLoad, readyLine, shownRatio, stepOf, machineShare, cardGB, moreProblems, attentionWords, aheadOf, aheadMay, aheadJobs, aheadWarm, startedFor, gaveOther, cardHead, restOf } from "../web/js/util.js";
+import { expectText, expressRow, hostLoad, readyLine, shownRatio, stepOf, machineShare, cardGB, moreProblems, attentionWords, aheadOf, aheadMay, aheadJobs, aheadWarm, startedFor, gaveOther, cardHead, restOf } from "../web/classic/js/util.js";
 
 const GiB = 1024 ** 3;
 
@@ -176,7 +176,7 @@ test("restOf is the whole less its parts as written", () => {
 });
 
 test("a write refused on this same machine says the token is asked of loopback too", async () => {
-  const { tokenText } = await import("../web/js/util.js");
+  const { tokenText } = await import("../web/classic/js/util.js");
   assert.match(tokenText(true, true, false), /from this machine too/);
   assert.match(tokenText(true, true, true), /refused this token/);
   assert.doesNotMatch(tokenText(false, true, false), /this machine too/);
