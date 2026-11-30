@@ -84,6 +84,8 @@ export const en = {
 
   "wait.next": "starts in about {d} on {h}",
   "wait.nextAfter": "starts in about {d} on {h}, after {a}",
+  "wait.soon": "starts any moment on {h}",
+  "wait.soonAfter": "starts any moment on {h}, after {a}",
   "wait.more": "and {n} more",
 
   "ovf.class": "Class",

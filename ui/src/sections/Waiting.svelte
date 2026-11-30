@@ -16,7 +16,7 @@
     return [...m.entries()].map(([cls, js]) => ({ cls, js, longest: Math.max(...js.map((j) => j.waitedSeconds || 0)), reason: reason.get(cls) || js[0].reason || "", next: js.find((j) => j.expect) }));
   });
   const scale = $derived(Math.max(60, ...groups.map((g) => g.longest)));
-  const alert = 600;
+  const alert = $derived(data.state?.limits?.waitAlertSeconds || 600);
 </script>
 
 <Section id="waiting" title={t("sec.waiting")} explain={t("sec.waiting.ex")} count={(data.state!.waitingJobs || []).length || ""}>
@@ -30,7 +30,7 @@
           <div class="d" class:warn={g.longest >= alert}>{dur(g.longest)}</div>
           <div class="why">
             <span class="muted">{g.js[0].job}{g.js.length > 1 ? " · " + t("wait.more", { n: g.js.length - 1 }) : ""}{g.reason ? " — " : ""}</span>{g.reason || ""}
-            {#if g.next?.expect}<div class="eta">{g.next.expect.after ? t("wait.nextAfter", { d: dur(g.next.expect.inSeconds), h: g.next.expect.host || "", a: g.next.expect.after }) : t("wait.next", { d: dur(g.next.expect.inSeconds), h: g.next.expect.host || "" })}</div>{/if}
+            {#if g.next?.expect}{@const e = g.next.expect}{@const soon = e.inSeconds < 5}<div class="eta">{e.after ? t(soon ? "wait.soonAfter" : "wait.nextAfter", { d: dur(e.inSeconds), h: e.host || "", a: e.after }) : t(soon ? "wait.soon" : "wait.next", { d: dur(e.inSeconds), h: e.host || "" })}</div>{/if}
           </div>
         </div>
       {/each}

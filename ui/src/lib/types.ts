@@ -147,6 +147,15 @@ export interface State {
   url?: string;
   demo?: boolean;
   api?: string[];
+  limits?: Limits;
+}
+
+export interface Limits {
+  psiCpu: number;
+  psiMemory: number;
+  psiIo: number;
+  diskMinFree: number;
+  waitAlertSeconds: number;
 }
 
 export interface FinishedJob {

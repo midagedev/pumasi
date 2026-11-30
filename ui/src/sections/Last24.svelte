@@ -33,8 +33,13 @@
   const wmax = $derived(Math.max(1, ...(s?.waiting || [0])));
   const wbars = $derived((s?.waiting || []).map((v, i) => ({ x: (i / Math.max(1, n)) * W, w: W / Math.max(1, n) - 1, h: (v / wmax) * (WH - 4), v })));
   // on whole three hours (UTC; whole local hours too where the zone is whole hours off)
-  const ticks = $derived(s ? s.t.filter((tt) => tt % 10800 < 600) : []);
-  const tx = (tt: number) => (s ? ((s.t.indexOf(tt)) / Math.max(1, n - 1)) * 100 : 0);
+  const ticks = $derived.by(() => {
+    if (!s || n < 2) return [] as number[];
+    const out: number[] = [];
+    for (let v = Math.ceil(s.t[0] / 10800) * 10800; v <= s.t[n - 1]; v += 10800) out.push(v);
+    return out;
+  });
+  const tx = (tt: number) => (s && n > 1 ? ((tt - s.t[0]) / Math.max(1, s.t[n - 1] - s.t[0])) * 100 : 0);
 </script>
 
 {#if s && n}

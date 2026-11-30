@@ -82,6 +82,8 @@ export const ko: Record<Key, string | ((p: P) => string)> = {
 
   "wait.next": "약 {d} 뒤 {h}에서 시작",
   "wait.nextAfter": "약 {d} 뒤 {h}에서 시작, {a} 다음",
+  "wait.soon": "곧 {h}에서 시작",
+  "wait.soonAfter": "곧 {h}에서 시작, {a} 다음",
   "wait.more": "외 {n}개",
 
   "ovf.class": "클래스",

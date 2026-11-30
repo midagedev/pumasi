@@ -17,9 +17,12 @@
     return st === "closed" ? t("host.closed", { why: h.closed! }) : t(("host." + st) as "host.ok");
   };
   const press = (h: (typeof s.hosts)[number]) => {
-    const ps = [["cpu", h.cpuPressure], ["mem", h.memPressure], ["io", h.ioPressure]].filter(([, v]) => (v as number) >= 1) as [string, number][];
-    return ps.map(([k, v]) => `${k} ${v.toFixed(0)}%`).join(" · ");
+    const L = s.limits;
+    const ps = [["cpu", h.cpuPressure, L?.psiCpu], ["mem", h.memPressure, L?.psiMemory], ["io", h.ioPressure, L?.psiIo]].filter(([, v]) => (v as number) >= 1) as [string, number, number | undefined][];
+    return ps.map(([k, v, lim]) => ({ text: `${k} ${v.toFixed(0)}%`, over: lim !== undefined && lim > 0 && v >= lim }));
   };
+  // the controller's own line (diskMinFree): under it the host is closed; under twice it, nearly
+  const diskTone = (p: number) => { const m = s.limits?.diskMinFree || 0; return m > 0 && p < m ? "bad" : m > 0 && p < 2 * m ? "warn" : "muted"; };
 </script>
 
 <Section id="hosts" title={t("sec.hosts")} explain={t("sec.hosts.ex")}>
@@ -40,8 +43,8 @@
           <b>{h.name}</b>
           <span class="st st-{st}">{stateWord(h)}</span>
           <span class="muted">{t("host.runners", { n: h.runners })} · {h.kind} · {h.os}</span>
-          {#if press(h)}<span class="muted">{t("host.pressure")} {press(h)}</span>{/if}
-          {#if h.diskFreePct !== undefined && h.diskFreePct !== null}<span class:bad={h.diskFreePct < 10} class:muted={h.diskFreePct >= 10}>{t("host.disk", { p: h.diskFreePct.toFixed(0) })}</span>{/if}
+          {#if press(h).length}<span class="muted">{t("host.pressure")}{#each press(h) as p, i (p.text)}{(i ? " · " : " ")}<span class:warn={p.over}>{p.text}</span>{/each}</span>{/if}
+          {#if h.diskFreePct !== undefined && h.diskFreePct !== null}<span class={diskTone(h.diskFreePct)}>{t("host.disk", { p: h.diskFreePct.toFixed(0) })}</span>{/if}
           {#if !h.reachable && h.seenSeconds}<span class="bad">{dur(h.seenSeconds)}</span>{/if}
         </div>
         <div class="row">
