@@ -138,6 +138,9 @@ type Runner struct {
 	// Watched: its job was placed blind and has not yet run long enough to
 	// show its size. Its charge already holds the extra room.
 	Watched bool
+	// UsedMem: the memory it uses now, as its host's agent last measured it
+	// (0 = not measured). Only memShared reads it.
+	UsedMem int64
 }
 
 // Demand is one job waiting for a runner of its class.
@@ -205,8 +208,13 @@ type Snapshot struct {
 	// cores without a budget, the cpu its runners hold may add up to this many
 	// times its cores (less what the rest of the machine uses); cpu pressure
 	// over PSICPUThreshold stops placing there when the cores are in fact
-	// short. 0 or 1 = no overcommit. Memory never is. See cpuShared.
-	CPUOvercommit    float64
+	// short. 0 or 1 = no overcommit. See cpuShared.
+	CPUOvercommit float64
+	// MemOvercommit: on a server that measures memory pressure, the memory
+	// its runners hold may add up to this many times what it lends, while a
+	// new job's whole estimate fits in what is really free. 0 or 1 = none.
+	// See memShared.
+	MemOvercommit    float64
 	ProvisionTimeout time.Duration
 	IdleTimeout      time.Duration
 	HostLostAfter    time.Duration
@@ -967,8 +975,54 @@ func (s Snapshot) free(h Host, a [2]float64) (cpu, mem float64) {
 	if s.cpuShared(h) {
 		cpu = math.Max(0, h.CPUs*s.CPUOvercommit-h.NonRunnerCPU-a[0])
 	}
+	if s.memShared(h) {
+		mem = s.sharedMem(h, a[1])
+	}
 	return cpu, mem
 }
+
+// memShared reports whether runners on h may hold more memory than it
+// lends: a server (a desktop's person keeps what was promised) that
+// measures memory pressure, with a threshold to stop at. Unlike cpu, memory
+// that runs short is lost work, so the room a new job is placed against is
+// also what is really free, see sharedMem.
+func (s Snapshot) memShared(h Host) bool {
+	return s.MemOvercommit > 1 && s.PSIMemThreshold > 0 && h.CPUPressureKnown && h.Kind != "desktop"
+}
+
+// sharedMem is the memory a runner may still be placed against on a host
+// where memShared, its runners holding held: the least of
+//   - what it lends (its budget, else the machine less the others and
+//     KeepMem) MemOvercommit times, less held;
+//   - what is really free: the same room less what its runners use now.
+//
+// A runner counts at its whole charge until its job has run size.Settle
+// (a job grows after it starts, and a runner without a job will get one),
+// or when nothing of it is measured; and so does every runner placed in
+// this pass, the part of held over what the snapshot's runners hold.
+func (s Snapshot) sharedMem(h Host, held float64) float64 {
+	room := float64(h.MemBytes) - float64(h.NonRunnerMem) - float64(h.KeepMem)
+	if h.BudgetMem > 0 {
+		room = math.Min(room, float64(h.BudgetMem))
+	}
+	var charged, used float64
+	for _, r := range s.Runners {
+		if r.Host != h.Name || r.State == "done" {
+			continue
+		}
+		charged += float64(r.MemBytes)
+		if r.UsedMem <= 0 || r.Watched || r.State != "busy" || r.JobStartedAt.IsZero() || s.Now.Sub(r.JobStartedAt) < settle {
+			used += float64(r.MemBytes)
+		} else {
+			used += float64(min(r.UsedMem, r.MemBytes))
+		}
+	}
+	used += math.Max(0, held-charged)
+	return math.Max(0, math.Min(room*s.MemOvercommit-held, room-used))
+}
+
+// settle: see size.Settle (decide does not import size).
+const settle = 3 * time.Minute
 
 // HostFree is free for a host whose runners hold cpus and mem, as placement
 // counts it: the cores CPUOvercommit times where they are shared.

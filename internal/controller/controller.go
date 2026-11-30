@@ -736,6 +736,7 @@ func (c *Controller) syncRunners(ctx context.Context, live []ledger.Runner) []de
 			memNow := cmp.Or(ar.MemWork, ar.MemCurrent)
 			dr.Watched = est.Watched(dr.JobStartedAt, now)
 			dr.CPUs, dr.MemBytes = size.Charge(est, ar.CPUNow, memNow, dr.Watched)
+			dr.UsedMem = memNow
 			if lr.EstCPUs > 0 {
 				dr.MeasuredCPUs = size.MeasuredCPUs(est, ar.CPUNow)
 			}
@@ -840,7 +841,7 @@ func (c *Controller) recordUsage(r api.Runner) {
 func (c *Controller) decideSnapshot(now time.Time, runners []decide.Runner) decide.Snapshot {
 	s := decide.Snapshot{Now: now, Runners: runners, PSICPUThreshold: c.cfg.PSICPUThreshold, PSIMemThreshold: c.cfg.PSIMemThreshold,
 		PSIIOThreshold: c.cfg.PSIIOThreshold, MaxStarting: c.cfg.MaxStarting,
-		HeadStart: c.cfg.PriorityHeadStart, BlindHold: size.BlindHold, CPUOvercommit: c.cfg.CPUOvercommit,
+		HeadStart: c.cfg.PriorityHeadStart, BlindHold: size.BlindHold, CPUOvercommit: c.cfg.CPUOvercommit, MemOvercommit: c.cfg.MemOvercommit,
 		ProvisionTimeout: c.cfg.ProvisionTimeout, IdleTimeout: c.cfg.IdleTimeout, HostLostAfter: c.cfg.HostLostAfter,
 		PressureGrace: c.cfg.PressureGrace}
 	for _, h := range c.hosts {

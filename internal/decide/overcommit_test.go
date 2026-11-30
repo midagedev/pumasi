@@ -52,7 +52,7 @@ func TestCPUOvercommitPlacesPastTheCores(t *testing.T) {
 	}
 }
 
-// Memory is never overcommitted: jobs of 20G stop at the memory, whatever the cpu.
+// cpuOvercommit leaves memory alone: jobs of 20G stop at the memory, whatever the cpu.
 func TestCPUOvercommitLeavesMemoryAlone(t *testing.T) {
 	s := overcommitted(shared(), 8, 4)
 	for i := range s.Demand {
