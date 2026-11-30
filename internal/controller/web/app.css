@@ -324,7 +324,8 @@ td .eta { color: var(--ok); font-size: 12px; }
 .st-success .lamp { fill: var(--ok); }
 .st-failure .lamp { fill: var(--bad); } .st-failure .box { stroke: var(--bad); }
 .st-cancelled .lamp { fill: var(--muted); } .st-cancelled text { fill: var(--muted); }
-.st-skipped { opacity: 0.5; }
+.st-skipped, .st-notrun { opacity: 0.5; }
+.st-notrun .box { fill: none; stroke-dasharray: 2 3; } .st-notrun .lamp { fill: none; }
 .st-waiting .box { stroke: var(--warn); stroke-dasharray: 4 3; } .st-waiting .lamp { fill: var(--warn); }
 .st-pending .box { fill: none; stroke-dasharray: 2 3; } .st-pending text { fill: var(--muted); } .st-pending .lamp { fill: none; }
 .st-running .box { stroke: var(--ready); stroke-width: 1.5; } .st-running .lamp { fill: var(--ready); }

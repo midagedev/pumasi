@@ -118,7 +118,7 @@ func (v demoView) lines() LinesView {
 				wf = slices.DeleteFunc(wf, func(w wfJob) bool { return w.ID == opt })
 			}
 		}
-		m := lineMeta{repo: demoRepo, runID: r.id, path: ".github/workflows/" + r.workflow}
+		m := lineMeta{repo: demoRepo, runID: r.id, path: ".github/workflows/" + r.workflow, settled: jobsGood(r.jobs, v.now) == linesDone}
 		if demoUnreadable[r.workflow] {
 			wf = nil
 		}

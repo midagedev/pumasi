@@ -82,7 +82,8 @@ type Station struct {
 	Needs []string `json:"needs,omitempty"` // station ids
 	Depth int      `json:"depth"`           // its column: the longest chain of needs before it
 	// Status: pending (not asked for yet: its needs have not ended),
-	// waiting, running, success, failure, cancelled, skipped.
+	// waiting, running, success, failure, cancelled, skipped, notrun (the
+	// run is over and GitHub lists no job of it).
 	Status string       `json:"status"`
 	Jobs   []StationJob `json:"jobs"`
 }
@@ -226,6 +227,10 @@ type lineMeta struct {
 	repo  string
 	runID int64
 	path  string // .github/workflows/x.yml
+	// settled: every job GitHub lists ended a while ago (linesSettle); a
+	// station of the file with no job then did not run (an if:, a name not
+	// matched, past the first 100 jobs) rather than waits for its needs
+	settled bool
 }
 
 // buildLine makes a run's line from its jobs, and its edges from the
@@ -236,7 +241,8 @@ func buildLine(m lineMeta, jobs []ghLineJob, wf []wfJob, learned []decide.Need, 
 	if m.path != "" {
 		l.Workflow = path.Base(m.path)
 	}
-	// the latest attempt's jobs: GitHub's filter=latest, and the ledger's fallback, may mix
+	// filter=latest gives each job's latest execution: after "re-run failed
+	// jobs" the ones that passed keep their first attempt, so none is dropped
 	for _, j := range jobs {
 		l.Attempt = max(l.Attempt, j.RunAttempt)
 	}
@@ -256,9 +262,6 @@ func buildLine(m lineMeta, jobs []ghLineJob, wf []wfJob, learned []decide.Need, 
 	sorted := slices.Clone(jobs)
 	slices.SortStableFunc(sorted, func(a, b ghLineJob) int { return a.CreatedAt.Compare(b.CreatedAt) })
 	for _, j := range sorted {
-		if l.Attempt > 0 && j.RunAttempt > 0 && j.RunAttempt != l.Attempt {
-			continue
-		}
 		if j.WorkflowName != "" {
 			l.Workflow = j.WorkflowName
 		}
@@ -314,6 +317,9 @@ func buildLine(m lineMeta, jobs []ghLineJob, wf []wfJob, learned []decide.Need, 
 	slices.SortStableFunc(l.Stations, func(a, b Station) int { return a.Depth - b.Depth })
 	for i := range l.Stations {
 		l.Stations[i].Status = stationStatus(l.Stations[i].Jobs)
+		if m.settled && len(l.Stations[i].Jobs) == 0 {
+			l.Stations[i].Status = "notrun"
+		}
 	}
 	l.Status, l.Conclusion = runStatus(l.Stations)
 	return l
@@ -469,10 +475,11 @@ func (c *ttlCache[T]) get(key string, now time.Time, fresh func(*cached[T]) bool
 	if e == nil {
 		e = &cached[T]{}
 		c.m[key] = e
-		c.evict()
 	}
+	// in flight and just used before evict looks: the entry asked for now is never the one dropped
 	e.wait = make(chan struct{})
 	e.used = now
+	c.evict()
 	c.mu.Unlock()
 
 	v, until, err := fetch()
@@ -513,6 +520,7 @@ func (c *ttlCache[T]) evict() {
 type lineCaches struct {
 	jobs    ttlCache[[]ghLineJob]
 	files   ttlCache[wfFile]
+	paths   ttlCache[string]
 	learned ttlCache[[]decide.Need]
 
 	mu     sync.Mutex
@@ -548,7 +556,7 @@ type wfFile struct {
 func (c *Controller) lineCache() *lineCaches {
 	c.linesOnce.Do(func() {
 		c.lines = &lineCaches{}
-		c.lines.jobs.keep, c.lines.files.keep, c.lines.learned.keep = linesKeep, linesKeep, 1
+		c.lines.jobs.keep, c.lines.files.keep, c.lines.paths.keep, c.lines.learned.keep = linesKeep, linesKeep, linesKeep, 1
 	})
 	return c.lines
 }
@@ -561,9 +569,10 @@ func (c *Controller) linesView(now time.Time) (LinesView, error) {
 		return v, err
 	}
 	type run struct {
-		meta lineMeta
-		last time.Time
-		rows []ledger.RunJob
+		meta  lineMeta
+		last  time.Time
+		rows  []ledger.RunJob
+		mixed bool // its rows name more than one file, or a reusable workflow's job
 	}
 	byRun := map[string]*run{}
 	var order []*run
@@ -577,6 +586,9 @@ func (c *Controller) linesView(now time.Time) (LinesView, error) {
 			order = append(order, r)
 		}
 		r.rows = append(r.rows, j)
+		if strings.TrimPrefix(j.Workflow, j.Repo+"/") != r.meta.path || strings.Contains(j.Job, " / ") {
+			r.mixed = true
+		}
 		if j.Came.After(r.last) {
 			r.last = j.Came
 		}
@@ -593,7 +605,12 @@ func (c *Controller) linesView(now time.Time) (LinesView, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			v.Lines[i] = c.lineOf(now, r.meta, r.rows, r.last)
+			m := r.meta
+			if r.mixed {
+				// a job of a called workflow names the called file: the run's own is the run's path
+				m.path = c.runPath(now, m.repo, m.runID)
+			}
+			v.Lines[i] = c.lineOf(now, m, r.rows, r.last)
 		}()
 	}
 	wg.Wait()
@@ -624,6 +641,7 @@ func (c *Controller) lineOf(now time.Time, m lineMeta, rows []ledger.RunJob, las
 	if jobs == nil {
 		jobs = ledgerJobs(rows)
 	}
+	m.settled = jobsGood(jobs, now) == linesDone
 	sha := ""
 	for _, j := range jobs {
 		sha = cmpOr(sha, j.HeadSHA)
@@ -690,6 +708,26 @@ func ledgerJobs(rows []ledger.RunJob) []ghLineJob {
 	return out
 }
 
+// runPath is a run's workflow file as GitHub says (the run's path), asked
+// once in a run's life: the one call beyond its jobs, made only for a run
+// whose ledger rows do not say it plainly. "" when GitHub did not answer.
+func (c *Controller) runPath(now time.Time, repo string, runID int64) string {
+	p, _, _ := c.lineCache().paths.get(fmt.Sprintf("%s#%d", repo, runID), now, nil, func() (string, time.Time, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), linesTimeout)
+		defer cancel()
+		var run struct {
+			Path string `json:"path"`
+		}
+		if err := c.githubGet(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d", repo, runID), &run); err != nil {
+			return "", now.Add(linesLive), err
+		}
+		// a called workflow's path may carry "@ref"
+		p, _, _ := strings.Cut(run.Path, "@")
+		return p, now.Add(linesSince), nil
+	})
+	return p
+}
+
 // workflowAt is the jobs of a workflow file at a commit, nil with why when
 // it cannot be read. A 403 or 404 is kept for the repo, so its other runs
 // do not ask again before linesDone.
@@ -710,9 +748,13 @@ func (c *Controller) workflowAt(now time.Time, repo, p, sha string) ([]wfJob, st
 		}
 		err := c.githubGet(ctx, fmt.Sprintf("/repos/%s/contents/%s?ref=%s", repo, p, sha), &body)
 		var ge ghError
-		if errors.As(err, &ge) && (ge.code == http.StatusForbidden || ge.code == http.StatusNotFound) {
+		if errors.As(err, &ge) && ge.code == http.StatusForbidden {
 			lc.deny(repo, now.Add(linesDone))
-			return wfFile{why: fmt.Sprintf("the GitHub credential cannot read the workflow file (%d; it needs contents: read)", ge.code)}, now.Add(linesDone), nil
+			return wfFile{why: "the GitHub credential cannot read the workflow file (403; it needs contents: read)"}, now.Add(linesDone), nil
+		}
+		if errors.As(err, &ge) && ge.code == http.StatusNotFound {
+			// this file only: a path of another repository, or a credential GitHub hides the repository's contents from
+			return wfFile{why: "GitHub did not find the workflow file at the run's commit (404: not there, or the credential cannot read contents; reading it needs contents: read)"}, now.Add(linesDone), nil
 		}
 		if err != nil {
 			return wfFile{why: "the workflow file did not come (" + firstLine(err.Error()) + ")"}, now.Add(linesLive), nil

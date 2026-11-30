@@ -55,8 +55,8 @@ export function offPumasi(s) {
   return ran.length > 0 && ran.every((j) => !j.pumasi);
 }
 
-const DONE = new Set(["success", "failure", "cancelled", "skipped"]);
-const WORD = { pending: "not asked for yet", waiting: "waiting for a runner", running: "running", success: "succeeded", failure: "failed", cancelled: "cancelled", skipped: "skipped" };
+const DONE = new Set(["success", "failure", "cancelled", "skipped", "notrun"]);
+const WORD = { pending: "not asked for yet", waiting: "waiting for a runner", running: "running", success: "succeeded", failure: "failed", cancelled: "cancelled", skipped: "skipped", notrun: "did not run" };
 
 // lineCounts: "4 of 7 done · 1 running · 2 waiting".
 export function lineCounts(line) {

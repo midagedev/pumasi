@@ -183,6 +183,8 @@ func (g *linesGitHub) serve(t *testing.T, r *rig) {
 				t.Errorf("contents at %q, want the run's commit", q.URL.Query().Get("ref"))
 			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(linesYAML))})
+		case strings.HasPrefix(q.URL.Path, "/repos/o/r/actions/runs/") && !strings.HasSuffix(q.URL.Path, "/jobs"):
+			_ = json.NewEncoder(w).Encode(map[string]string{"path": ".github/workflows/ci.yml"})
 		case strings.HasSuffix(q.URL.Path, "/jobs"):
 			id := strings.TrimSuffix(strings.TrimPrefix(q.URL.Path, "/repos/o/r/actions/runs/"), "/jobs")
 			_ = json.NewEncoder(w).Encode(map[string]any{"jobs": g.jobs[id]})
@@ -339,5 +341,85 @@ func TestDemoLines(t *testing.T) {
 	}
 	if !hosted || !pumasi || !deep || !release {
 		t.Errorf("hosted %v pumasi %v deep %v release %v", hosted, pumasi, deep, release)
+	}
+}
+
+// A full cache drops the entry least lately used, never the one asked for
+// now: past keep runs, a run is still asked once, not at every look.
+func TestLineCacheKeepsWhatItAsks(t *testing.T) {
+	c := ttlCache[int]{keep: 2}
+	now := time.Date(2026, 11, 27, 7, 0, 0, 0, time.UTC)
+	asked := map[string]int{}
+	get := func(k string) int {
+		v, _, _ := c.get(k, now, nil, func() (int, time.Time, error) { asked[k]++; return len(k), now.Add(time.Minute), nil })
+		return v
+	}
+	for _, k := range []string{"a", "bb", "ccc", "ccc", "dddd", "dddd"} {
+		now = now.Add(time.Second)
+		if get(k) != len(k) {
+			t.Fatalf("%s: wrong value", k)
+		}
+	}
+	if asked["ccc"] != 1 || asked["dddd"] != 1 || len(c.m) != 2 {
+		t.Errorf("asked %v, kept %d", asked, len(c.m))
+	}
+	if _, ok := c.m["a"]; ok {
+		t.Error("the oldest is kept")
+	}
+}
+
+// After "re-run failed jobs" the jobs that passed keep their first attempt:
+// they stay on the line. A finished run whose file has a job GitHub never
+// listed says it did not run, and the run is complete.
+func TestBuildLineAttemptsAndSettled(t *testing.T) {
+	t0 := time.Date(2026, 11, 27, 7, 0, 0, 0, time.UTC)
+	wf, _ := parseWorkflow([]byte(linesYAML))
+	jobs := []ghLineJob{
+		ghj(1, "changes", "completed", "success", "GitHub Actions 3", t0),
+		ghj(2, "Build", "completed", "success", "p-1", t0),
+		ghj(3, "test (linux)", "completed", "success", "p-2", t0),
+		ghj(4, "e2e / chromium", "completed", "success", "p-3", t0),
+		ghj(5, "ship", "completed", "success", "p-3", t0),
+	}
+	jobs[3].RunAttempt = 2
+	m := lineMeta{repo: "o/r", runID: 7, path: ".github/workflows/ci.yml", settled: true}
+	l := buildLine(m, jobs, append(wf, wfJob{ID: "docs", Name: "${{ inputs.name }}"}), nil, nil)
+	n := 0
+	for _, s := range l.Stations {
+		n += len(s.Jobs)
+		if s.ID == "docs" && s.Status != "notrun" {
+			t.Errorf("docs is %s", s.Status)
+		}
+	}
+	if n != 5 || l.Attempt != 2 || l.Status != "completed" || l.Conclusion != "success" {
+		t.Errorf("%d jobs, attempt %d, %s/%s", n, l.Attempt, l.Status, l.Conclusion)
+	}
+}
+
+// A run whose ledger rows are a called workflow's jobs ("e2e / chromium")
+// takes its file from the run, asked once; a 404 for a file is that file's,
+// not the repository's.
+func TestLinesRunPathAnd404(t *testing.T) {
+	r := newRig(t)
+	r.waits("j1", "small", "e2e / chromium", 7, 5*time.Minute)
+	t0 := r.now.Add(-6 * time.Minute)
+	g := &linesGitHub{contents: 404, hits: map[string]int{}, jobs: map[string][]ghLineJob{
+		"7": {ghj(2, "e2e / chromium", "in_progress", "", "", t0)},
+	}}
+	g.serve(t, r)
+	v, _ := r.linesView(*r.now)
+	*r.now = r.now.Add(linesLive + time.Second)
+	_, _ = r.linesView(*r.now)
+	if n := g.count("/repos/o/r/actions/runs/7"); n != 1 {
+		t.Errorf("the run asked %d times for its path", n)
+	}
+	if n := g.count("/repos/o/r/contents/.github/workflows/ci.yml"); n != 1 {
+		t.Errorf("the run's file asked %d times", n)
+	}
+	if l := v.Lines[0]; l.Path != ".github/workflows/ci.yml" || !strings.Contains(l.EdgesNote, "404") {
+		t.Errorf("line %+v", l)
+	}
+	if r.lineCache().deniedAt("o/r", *r.now) {
+		t.Error("a 404 for one file marked the repository unreadable")
 	}
 }
