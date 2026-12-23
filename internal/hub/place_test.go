@@ -26,6 +26,17 @@ func running(v *view, repo string, cpus float64, mem int64) {
 	v.state.Runs = append(v.state.Runs, remote.Run{Repo: repo, CPUs: cpus, Mem: mem})
 }
 
+func card(first string) func(Need) Need {
+	return func(n Need) Need { n.Use, n.First = []string{"gpu"}, first; return n }
+}
+
+func hasCard(runs ...remote.Run) func(*view) {
+	return func(v *view) {
+		v.state.Resources = map[string]remote.ResourceState{"gpu": {Count: 1}}
+		v.state.Runs = runs
+	}
+}
+
 func TestPlace(t *testing.T) {
 	idle := func(sec int64) func(*view) {
 		return func(v *view) { v.desktop = true; v.state.IdleSec = &sec }
@@ -61,18 +72,31 @@ func TestPlace(t *testing.T) {
 			at := time.Now()
 			v.state.Runs[0].EndedAt = &at
 		})}, want: "a"},
-		"what it lends":               {hosts: []view{box("a", func(v *view) { v.maxMem = 6 * g })}, why: "6.0 GB is free"},
-		"more cores than half":        {need: func(n Need) Need { n.CPUs = 64; return n }, hosts: []view{box("a", nil)}, want: "a"},
-		"more memory than it has":     {need: func(n Need) Need { n.Mem = 200 * g; return n }, hosts: []view{box("a", nil)}, want: "a"},
-		"all checkouts in use":        {hosts: []view{box("a", func(v *view) { running(v, "r", 0, 0); running(v, "r", 0, 0); running(v, "r", 0, 0) })}, why: "all 3 checkouts"},
-		"another system":              {need: func(n Need) Need { n.OS = "macos"; return n }, hosts: []view{box("a", nil)}, why: "runs linux"},
-		"the host asked for":          {need: func(n Need) Need { n.Host = "a"; return n }, hosts: []view{box("a", nil), box("b", has("w"))}, want: "a"},
-		"not connected":               {hosts: []view{box("a", func(v *view) { v.connected = false; v.why = "gone" })}, why: "not connected (gone)"},
-		"memory pressure":             {hosts: []view{box("a", func(v *view) { v.state.Pressure["memory"] = 30 })}, why: "short of memory"},
-		"disk":                        {hosts: []view{box("a", func(v *view) { v.state.DiskFree = g })}, why: "1.0 GB of disk"},
-		"kept for one that waited":    {hosts: []view{box("a", func(v *view) { v.barred = true })}, why: "waited longer"},
-		"others use every core":       {hosts: []view{box("a", func(v *view) { v.state.OthersCPU = 15.5 })}, why: "needs 4.0 cores"},
-		"alone where others use some": {hosts: []view{box("a", func(v *view) { v.state.OthersCPU = 13 })}, want: "a"},
+		"what it lends":            {hosts: []view{box("a", func(v *view) { v.maxMem = 6 * g })}, why: "6.0 GB is free"},
+		"more cores than half":     {need: func(n Need) Need { n.CPUs = 64; return n }, hosts: []view{box("a", nil)}, want: "a"},
+		"more memory than it has":  {need: func(n Need) Need { n.Mem = 200 * g; return n }, hosts: []view{box("a", nil)}, want: "a"},
+		"all checkouts in use":     {hosts: []view{box("a", func(v *view) { running(v, "r", 0, 0); running(v, "r", 0, 0); running(v, "r", 0, 0) })}, why: "all 3 checkouts"},
+		"another system":           {need: func(n Need) Need { n.OS = "macos"; return n }, hosts: []view{box("a", nil)}, why: "runs linux"},
+		"the host asked for":       {need: func(n Need) Need { n.Host = "a"; return n }, hosts: []view{box("a", nil), box("b", has("w"))}, want: "a"},
+		"not connected":            {hosts: []view{box("a", func(v *view) { v.connected = false; v.why = "gone" })}, why: "not connected (gone)"},
+		"memory pressure":          {hosts: []view{box("a", func(v *view) { v.state.Pressure["memory"] = 30 })}, why: "short of memory"},
+		"disk":                     {hosts: []view{box("a", func(v *view) { v.state.DiskFree = g })}, why: "1.0 GB of disk"},
+		"kept for one that waited": {hosts: []view{box("a", func(v *view) { v.barred = true })}, why: "waited longer"},
+		"others use every core":    {hosts: []view{box("a", func(v *view) { v.state.OthersCPU = 15.5 })}, why: "needs 4.0 cores"},
+		"held by others":           {hosts: []view{box("a", func(v *view) { v.state.Hold = "lease is locked" })}, why: "lease is locked"},
+		"a card":                   {need: card(""), hosts: []view{box("a", nil), box("b", hasCard())}, want: "b"},
+		"no card":                  {need: card(""), hosts: []view{box("a", nil)}, why: "has no gpu"},
+		"a card in use":            {need: card(""), hosts: []view{box("a", hasCard(remote.Run{ID: "r-1", Name: "w", Argv: []string{"bench"}, Phase: "main", UsualSec: 300, Needs: remote.Needs{Use: []string{"gpu"}}}))}, why: "gpu is in use: r-1 (w: bench)"},
+		"a card in use by others": {need: card(""), hosts: []view{box("a", func(v *view) {
+			v.state.Resources = map[string]remote.ResourceState{"gpu": {Count: 1, Busy: "card is locked by pid 1"}}
+		})}, why: "gpu: card is locked by pid 1"},
+		"a build before the card":        {need: card("build"), hosts: []view{box("a", hasCard(remote.Run{Phase: "main", Needs: remote.Needs{Use: []string{"gpu"}}}))}, want: "a"},
+		"a card during its user's build": {need: card(""), hosts: []view{box("a", hasCard(remote.Run{Phase: "first", Needs: remote.Needs{First: "b", Use: []string{"gpu"}}}))}, want: "a"},
+		"exclusive on an empty host":     {need: func(n Need) Need { n.Exclusive = true; return n }, hosts: []view{box("a", nil)}, want: "a"},
+		"exclusive on a used host":       {need: func(n Need) Need { n.Exclusive = true; return n }, hosts: []view{box("a", func(v *view) { running(v, "x", 1, g) })}, why: "must be empty"},
+		"beside an exclusive one":        {hosts: []view{box("a", func(v *view) { v.state.Runs = []remote.Run{{ID: "r-9", Needs: remote.Needs{Exclusive: true}}} })}, why: "has the machine to itself: r-9"},
+		"asked memory is not shrunk":     {need: func(n Need) Need { n.Mem, n.MemAsked = 100*g, true; return n }, hosts: []view{box("a", nil)}, why: "has 64.0 GB of memory in all"},
+		"alone where others use some":    {hosts: []view{box("a", func(v *view) { v.state.OthersCPU = 13 })}, want: "a"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			need := n

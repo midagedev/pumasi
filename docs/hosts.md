@@ -1,0 +1,51 @@
+# What a host has: `host.yaml`
+
+On the host, `~/.local/share/pumasi/host.yaml`. Optional. It is read again when it changes; commands cannot write to it. While it has a mistake the host takes nothing, and `pumasi hosts` says what is wrong.
+
+```yaml
+# Nothing starts while someone outside pumasi has the machine.
+always:
+  wait_locks: [/var/lock/bench.lock]      # a flock is on it
+  wait_files: ["/var/lock/*-hold"]        # it exists
+  quiet: 60s                              # and it stays free this long after it was busy
+
+# Things of which there are only so many: pumasi run --use gpu
+resources:
+  gpu:
+    locks: [/var/lock/gpu0.lock]          # taken with flock while the command runs, so that others see it
+    env: {CUDA_VISIBLE_DEVICES: "0"}
+  licence:
+    count: 3
+
+# Taken besides, by pumasi run --exclusive
+exclusive:
+  locks: [/var/lock/bench.lock]
+
+# For every command
+env: {MODELS: /data/models}
+profile: ~/toolchain-env.sh               # a bash file; what it exports is set
+write: [~/results]                        # more of the home that commands may write to; it must exist
+max_mem: 64G                              # ends a command that uses more, unless it said --mem
+# open_home: true                         # no home protection at all
+```
+
+**A script that takes the lock itself** must not find it taken by pumasi: it would wait for the command it is in. Name such a lock under `wait_locks`, not `locks`:
+
+```yaml
+resources:
+  gpu:
+    wait_locks: [/var/lock/gpu0.lock]     # free when the command starts; the command takes it
+```
+
+The same goes for `exclusive`. If it also writes files beside its locks in the home, name the directory under `write`.
+
+All `locks` and `wait_locks` are flock(2) locks, as util-linux `flock` takes. `lockf`/`fcntl` locks are not seen.
+
+## What an agent sees
+
+```
+pumasi: waiting: box: gpu is in use: r-16b68a55025f (gates: bash gate.sh) for 4m10s, usually 5m40s
+pumasi: waiting: box: /var/lock/bench.lock is locked by pid 6664 (python bench.py), seen for 2m0s
+```
+
+A line comes when the reason changes and at least once a minute.

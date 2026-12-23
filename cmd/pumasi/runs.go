@@ -12,10 +12,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -48,10 +50,18 @@ func runRuns(args []string) error {
 	if *asJSON {
 		return printJSON(rs)
 	}
+	var ws []hub.Waiting
+	if err := ask("GET", "/waiting", &ws); err != nil {
+		return err
+	}
+	for i, w := range ws {
+		fmt.Printf("waiting %d for %s: %s\n  %s\n", i+1, remote.Took(time.Since(w.Since)), w.Need.Key, w.Why)
+	}
 	if len(rs) == 0 {
 		fmt.Println("nothing has run yet")
 		return nil
 	}
+	var notes []string
 	w := table()
 	fmt.Fprintln(w, "ID\tHOST\tTREE\tSTATE\tTOOK\tCORES\tMEMORY\tCOMMAND")
 	for _, r := range rs {
@@ -61,24 +71,35 @@ func runRuns(args []string) error {
 			if r.Exit != nil {
 				state = fmt.Sprintf("exit %d", *r.Exit)
 			}
-			if s := end.Sub(r.StartedAt).Seconds(); s > 0 {
+			if s := r.BusySec; s > 0 {
 				cores = r.CPUSec / s
 			}
 		}
-		cmd := strings.Join(strings.Fields(strings.Join(r.Argv, " ")), " ")
-		if len(cmd) > 60 {
-			cmd = strings.ToValidUTF8(cmd[:57], "") + "..."
+		if r.EndedAt == nil {
+			switch r.Phase {
+			case remote.PhaseFirst:
+				state = "first command"
+			case remote.PhaseWaiting:
+				state = "waiting"
+				notes = append(notes, r.ID+" waits: "+r.Why)
+			default:
+				if r.UsualSec >= 1 {
+					state = "running, usually " + remote.Took(time.Duration(r.UsualSec*float64(time.Second)))
+				}
+			}
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%.1f\t%s\t%s\n", r.ID, r.Host, filepath.Join(r.Name, r.Dir), state, took(end.Sub(r.StartedAt)), cores, hub.GB(r.MemPeak), cmd)
+		if r.OverMem {
+			state += ", over its memory limit"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%.1f\t%s\t%s\n", r.ID, r.Host, filepath.Join(r.Name, r.Dir), state, remote.Took(end.Sub(r.StartedAt)), cores, hub.GB(r.MemPeak), hub.Short(r.Argv, 60))
 	}
-	return w.Flush()
-}
-
-func took(d time.Duration) string {
-	if d < 10*time.Second {
-		return fmt.Sprintf("%.1fs", d.Seconds())
+	if err := w.Flush(); err != nil {
+		return err
 	}
-	return d.Round(time.Second).String()
+	for _, n := range notes {
+		fmt.Println(n)
+	}
+	return nil
 }
 
 // runID parses the flags of a command that takes one id, before or after it.
@@ -145,7 +166,7 @@ func runAttach(args []string) error {
 		<-sig // only looking: the command goes on
 		os.Exit(130)
 	}()
-	return follow(context.Background(), id, make(chan os.Signal), "")
+	return follow(context.Background(), id, make(chan os.Signal), "", false)
 }
 
 func runGet(args []string) error {
@@ -223,6 +244,10 @@ func runHosts(args []string) error {
 			slots, hub.GB(bytes), running, cmp.Or(h.Why, "yes"))
 		if h.Note != "" {
 			notes = append(notes, h.Name+" "+h.Note)
+		}
+		for _, name := range slices.Sorted(maps.Keys(s.Resources)) {
+			r := s.Resources[name]
+			notes = append(notes, fmt.Sprintf("%s has %s (%d): %s", h.Name, name, r.Count, cmp.Or(r.Busy, "free")))
 		}
 		if s.OpenHome != "" {
 			notes = append(notes, h.Name+": commands can write anywhere in the user's home: "+s.OpenHome)

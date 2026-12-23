@@ -22,7 +22,13 @@ working tree as it is: uncommitted changes and new files included.
       --os linux|macos     only there        --host NAME   only that host
       --with PATH          also send a file .gitignore names (.env)
       --get PATH           bring back a file or glob when it ends (Cargo.lock, 'coverage/*')
-      --env NAME[=VALUE]   set a variable    --cpus N, --mem 6G   instead of the learned size
+      --env NAME[=VALUE]   set a variable    --cpus N      instead of what was learned
+      --mem 6G             keep this much memory for it, and end it when it uses more
+      --use gpu            hold a resource of the host while it runs
+      --exclusive          alone on the host (a benchmark); says how quiet it was
+      --first 'CMD'        run CMD before it in the same checkout, without --use
+                           and --exclusive: build without the card, then run with it
+      --priority high|low  its place in the line
       --wait 5m            give up after waiting this long for room
       --or-local           no room now (or no hub): run it here instead
       -d                   print the run's id and return; it goes on there
@@ -44,11 +50,14 @@ On a machine that joined:
   pumasi doctor  check the way to the hub and what commands need
   pumasi leave   take it out and remove everything pumasi put there
 
-A repository can keep its own flags in .pumasi.yaml: os, with, get, env.
+A repository can keep its own flags in .pumasi.yaml: os, with, get, env,
+and rules that add flags to matching commands. A host says in host.yaml what it
+has (gpu) and which locks to respect. Both: docs/hosts.md
 pumasi's own failures end with 125.
 `
 
 func main() {
+	remote.Inner(os.Args[1:]) // a host starting a command
 	if len(os.Args) < 2 {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
@@ -57,7 +66,6 @@ func main() {
 		"run": runRun, "runs": runRuns, "logs": runLogs, "attach": runAttach, "get": runGet, "stop": runStop,
 		"hosts": runHosts, "invite": runInvite, "up": runUp, "service": runService, "skill": runSkill,
 		"join": runJoin, "agent": runAgent, "doctor": runDoctor, "leave": runLeave,
-		"confined": remote.Confined, // how a host starts a command on Linux
 	}
 	switch cmd := os.Args[1]; cmd {
 	case "help", "-h", "--help":

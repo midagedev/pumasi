@@ -44,8 +44,14 @@ func newConfiner(h *Host) confiner {
 		}
 	}
 	args = append(args, cacheDirs(h, hm)...)
-	return confiner{wrap: func(repo, slot, run string) []string {
-		return append(slices.Clone(args), "--own", real(slot), filepath.Join(real(repo), "git"), real(run), "--")
+	return confiner{wrap: func(repo, slot, run string, more []string) []string {
+		a := append(slices.Clone(args), "--own", real(slot), filepath.Join(real(repo), "git"), real(run))
+		for _, g := range more {
+			for _, m := range globbed(g) { // Landlock can only allow what is there
+				a = append(a, real(m))
+			}
+		}
+		return append(a, "--")
 	}}
 }
 

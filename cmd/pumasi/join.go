@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
@@ -42,6 +41,7 @@ type hostPaths struct {
 	state string // join.state: connected or not, written by the agent
 	pid   string // join.pid: the process that restarts the agent, where no service manager does
 	log   string
+	rules string // host.yaml, written by the owner of the host (remote.Rules)
 	work  string // the checkouts and runs (remote.Host.Root)
 }
 
@@ -60,7 +60,7 @@ func runningInstalled() bool {
 func paths() hostPaths {
 	d := filepath.Join(baseDir(), "agent")
 	return hostPaths{dir: d, conf: filepath.Join(d, "join.json"), state: filepath.Join(d, "join.state"),
-		pid: filepath.Join(d, "join.pid"), log: filepath.Join(d, "agent.log"), work: filepath.Join(d, "work")}
+		pid: filepath.Join(d, "join.pid"), log: filepath.Join(d, "agent.log"), rules: filepath.Join(baseDir(), "host.yaml"), work: filepath.Join(d, "work")}
 }
 
 type linkState struct {
@@ -414,18 +414,4 @@ func limits(hc join.HostConfig) (out []string) {
 	return out
 }
 
-func parseBytes(s string) (int64, error) {
-	s = strings.TrimSuffix(strings.TrimSpace(strings.ToUpper(s)), "B")
-	if s == "" {
-		return 0, nil
-	}
-	mult := int64(1)
-	if i := strings.IndexByte("KMGT", s[len(s)-1]); i >= 0 {
-		s, mult = s[:len(s)-1], 1<<(10*(i+1))
-	}
-	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-	if err != nil || f < 0 {
-		return 0, fmt.Errorf("%q is no size (6G, 512M)", s)
-	}
-	return int64(f * float64(mult)), nil
-}
+func parseBytes(s string) (int64, error) { return remote.ParseBytes(s) }

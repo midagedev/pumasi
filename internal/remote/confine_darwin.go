@@ -25,11 +25,16 @@ func newConfiner(h *Host) confiner {
 	for _, d := range cacheDirs(h, hm) {
 		c.WriteString(" " + sub(d))
 	}
-	return confiner{wrap: func(repo, slot, run string) []string {
+	return confiner{wrap: func(repo, slot, run string, more []string) []string {
 		// The last rule that matches decides. The slot's git directory is in the repository's.
 		p := "(version 1)(allow default)(deny file-write* " + sub(hm) + ")(allow file-write*" + c.String() + ")" +
 			"(deny file-write* " + sub(private) + ")" +
 			"(allow file-write* " + sub(real(slot)) + " " + sub(filepath.Join(real(repo), "git")) + " " + sub(real(run)) + ")"
+		for _, g := range more { // paths or globs of the host's owner
+			for _, m := range append(globbed(g), g) {
+				p += "(allow file-write* " + sub(real(m)) + ")"
+			}
+		}
 		return []string{"/usr/bin/sandbox-exec", "-p", p}
 	}}
 }

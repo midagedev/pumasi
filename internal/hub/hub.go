@@ -16,6 +16,7 @@ import (
 	"net/http/httputil"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -56,6 +57,13 @@ type Placed struct {
 	Error string `json:"error,omitempty"`
 }
 
+// Waiting is one command of GET /waiting, in the order they are looked at.
+type Waiting struct {
+	Need  Need      `json:"need"`
+	Since time.Time `json:"since"`
+	Why   string    `json:"why"`
+}
+
 type Hub struct {
 	dir  string
 	join *join.Server
@@ -87,8 +95,12 @@ type waiter struct {
 	need  Need
 	est   size.Estimate
 	since time.Time
+	why   string
 	out   chan Placed // of one; the newest answer
 }
+
+// digits is what changes in a reason that stays the same.
+var digits = regexp.MustCompile(`, seen for [0-9.a-z]+|[0-9.]+[a-z]*`)
 
 // longWait: a command that waited this long keeps the hosts it could use
 // from the ones that came after it.
@@ -236,12 +248,9 @@ func sizeKey(repo, key string) string { return repo + " " + key }
 
 // learn takes a finished run once. Callers hold mu.
 func (h *Hub) learn(r remote.Run) bool {
-	secs := 0.0
-	if r.EndedAt != nil {
-		secs = r.EndedAt.Sub(r.StartedAt).Seconds()
-	}
+	secs := r.BusySec
 	// A run that was stopped or never got going says nothing of what it needs.
-	if r.Exit == nil || *r.Exit > 125 || r.Key == "" || secs <= 0 || r.CPUSec == 0 {
+	if r.EndedAt == nil || r.Exit == nil || *r.Exit > 125 || r.Key == "" || secs <= 0 || r.CPUSec == 0 {
 		return false
 	}
 	k := sizeKey(r.Repo, r.Key)
@@ -253,7 +262,7 @@ func (h *Hub) learn(r remote.Run) bool {
 	if len(runs) == size.Window && !newer(h.seen(k), r) {
 		return false
 	}
-	runs = append(runs, learned{Run: r.ID, Sample: size.Sample{CPUs: r.CPUSec / secs, Mem: r.MemPeak}})
+	runs = append(runs, learned{Run: r.ID, Sample: size.Sample{CPUs: r.CPUSec / secs, Mem: r.MemPeak, Sec: r.MainSec}})
 	h.sizes[k] = runs[max(0, len(runs)-size.Window):]
 	return true
 }
@@ -308,7 +317,7 @@ func (h *Hub) estimate(n Need) size.Estimate {
 	if n.CPUs > 0 {
 		e.CPUs, e.From = n.CPUs, "as asked"
 	}
-	if n.Mem > 0 {
+	if n.MemAsked {
 		e.Mem, e.From = n.Mem, "as asked"
 	}
 	return e
@@ -336,6 +345,8 @@ func (h *Hub) evaluate() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	vs := h.views()
+	// By class, and within one by time.
+	slices.SortStableFunc(h.waiting, func(a, b *waiter) int { return a.need.Class - b.need.Class })
 	var left []*waiter
 	for _, w := range h.waiting {
 		name, no := place(w.need, vs)
@@ -370,7 +381,8 @@ func (h *Hub) evaluate() {
 				}
 			}
 		}
-		w.tell(Placed{Wait: reasons(slices.DeleteFunc(no, func(r refusal) bool { return r.never }))})
+		w.why = reasons(slices.DeleteFunc(slices.Clone(no), func(r refusal) bool { return r.never }))
+		w.tell(Placed{Wait: w.why})
 		left = append(left, w)
 	}
 	h.waiting = left
@@ -428,6 +440,15 @@ func (h *Hub) Handler() http.Handler {
 	}
 	mux.HandleFunc("GET /hosts", func(w http.ResponseWriter, _ *http.Request) { h.refresh(); reply(w, h.Hosts()) })
 	mux.HandleFunc("GET /runs", func(w http.ResponseWriter, _ *http.Request) { h.refresh(); reply(w, h.runs()) })
+	mux.HandleFunc("GET /waiting", func(w http.ResponseWriter, _ *http.Request) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		out := []Waiting{}
+		for _, x := range h.waiting {
+			out = append(out, Waiting{Need: x.need, Since: x.since, Why: x.why})
+		}
+		reply(w, out)
+	})
 	mux.HandleFunc("DELETE /hosts/{name}", func(w http.ResponseWriter, r *http.Request) {
 		for _, x := range h.list() {
 			if x.m.Name == r.PathValue("name") {
@@ -510,6 +531,9 @@ func (h *Hub) place(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	est := h.estimate(n)
 	n.CPUs, n.Mem = est.CPUs, est.Mem
+	if n.MemAsked && n.CPUs == 0 {
+		n.CPUs = size.First.CPUs
+	}
 	me := &waiter{need: n, est: est, since: time.Now(), out: make(chan Placed, 1)}
 	h.waiting = append(h.waiting, me)
 	h.mu.Unlock()
@@ -517,16 +541,18 @@ func (h *Hub) place(w http.ResponseWriter, r *http.Request) {
 	h.wake()
 	rc := http.NewResponseController(w)
 	enc := json.NewEncoder(w)
-	last := ""
+	last, said := "", time.Time{}
 	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case p := <-me.out:
-			if p.Wait != "" && p.Wait == last {
+			// Only its numbers changed: said again once a minute.
+			if what := digits.ReplaceAllString(p.Wait, ""); p.Wait != "" && what == last && time.Since(said) < time.Minute {
 				continue
+			} else {
+				last, said = what, time.Now()
 			}
-			last = p.Wait
 			if enc.Encode(p) != nil || rc.Flush() != nil || p.Error != "" {
 				return
 			}

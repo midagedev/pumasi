@@ -3,17 +3,13 @@
 package remote
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == "confined" { // the host starts itself as this
-		fmt.Fprintln(os.Stderr, Confined(os.Args[2:]))
-		os.Exit(125)
-	}
+	Inner(os.Args[1:]) // the host starts itself
 	os.Exit(m.Run())
 }
 

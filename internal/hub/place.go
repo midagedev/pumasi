@@ -21,6 +21,8 @@ type Need struct {
 	Host     string  `json:"host,omitempty"` // only this one
 	CPUs     float64 `json:"cpus,omitempty"` // 0 = as learned
 	Mem      int64   `json:"mem,omitempty"`
+	remote.Needs
+	MemAsked bool `json:"memAsked,omitempty"` // Mem is the caller's own number, not to be shrunk to fit
 }
 
 // view is a host as placement sees it.
@@ -117,6 +119,8 @@ func fits(n Need, h view) (freeCPU float64, r *refusal) {
 		return refuse("its disk is busy (pressure %.0f%%)", s.Pressure["io"])
 	case s.Pressure["cpu"] > pressureCPU:
 		return 0, &refusal{why: fmt.Sprintf("its cores are busy (pressure %.0f%%)", s.Pressure["cpu"]), room: true}
+	case s.Hold != "":
+		return refuse("%s", s.Hold)
 	case h.barred:
 		return 0, &refusal{why: "kept for a command that has waited longer", room: true}
 	}
@@ -129,6 +133,9 @@ func fits(n Need, h view) (freeCPU float64, r *refusal) {
 	}
 	if h.maxMem > 0 {
 		lendMem = min(lendMem, h.maxMem)
+	}
+	if r := free(n, h); r != nil {
+		return 0, r
 	}
 	inRepo, running := 0, 0
 	usedCPU, usedMem := 0.0, int64(0)
@@ -154,8 +161,13 @@ func fits(n Need, h view) (freeCPU float64, r *refusal) {
 	// asks for no more than half of a machine. Memory is not like that, but one
 	// that used more elsewhere than this machine has may still try it alone.
 	cpus := math.Min(n.CPUs, s.CPUs/2)
-	mem := min(n.Mem, s.Mem/10*7)
+	mem := n.Mem
+	if !n.MemAsked {
+		mem = min(mem, s.Mem/10*7)
+	}
 	switch {
+	case mem > s.Mem:
+		return 0, &refusal{why: fmt.Sprintf("has %s of memory in all", GB(s.Mem)), never: true}
 	case inRepo >= s.MaxSlots:
 		return 0, &refusal{why: fmt.Sprintf("all %d checkouts of this repository are in use", s.MaxSlots), room: true}
 	case mem > freeMem:
@@ -164,6 +176,85 @@ func fits(n Need, h view) (freeCPU float64, r *refusal) {
 		return 0, &refusal{why: fmt.Sprintf("needs %.1f cores, %.1f are free", cpus, math.Max(0, freeCPU)), room: true}
 	}
 	return freeCPU, nil
+}
+
+// free says whether the resources n uses, and the machine if it wants it to
+// itself, can be had: first by the runs there, then by what others hold.
+func free(n Need, h view) *refusal {
+	s := h.state
+	used, there := map[string][]string{}, []string(nil)
+	for _, r := range s.Runs {
+		if r.EndedAt != nil {
+			continue
+		}
+		// While its first command goes on, a run has none of it yet.
+		main := r.First == "" || (r.Phase != "" && r.Phase != remote.PhaseFirst)
+		if r.Exclusive && main {
+			return &refusal{why: "has the machine to itself: " + Describe(r), room: true}
+		}
+		there = append(there, Describe(r))
+		for _, u := range r.Use {
+			if main {
+				used[u] = append(used[u], Describe(r))
+			}
+		}
+	}
+	for _, o := range h.held {
+		if o.Exclusive && o.First == "" {
+			return &refusal{why: "a command that wants it to itself is being sent there", room: true}
+		}
+		there = append(there, "a command being sent there")
+		for _, u := range o.Use {
+			if o.First == "" {
+				used[u] = append(used[u], "a command being sent there")
+			}
+		}
+	}
+	for _, u := range n.Use {
+		r, ok := s.Resources[u]
+		switch {
+		case !ok:
+			return &refusal{why: "has no " + u, never: true}
+		case n.First != "": // the host has it wait when it comes to that
+		case len(used[u]) >= r.Count:
+			return &refusal{why: u + " is in use: " + strings.Join(used[u], ", ")}
+		case r.Busy != "" && len(used[u]) == 0:
+			return &refusal{why: u + ": " + r.Busy}
+		}
+	}
+	if n.Exclusive && n.First == "" && len(there) > 0 {
+		return &refusal{why: "must be empty for this one: " + strings.Join(there, ", "), room: true}
+	}
+	return nil
+}
+
+// Describe is a run in a few words: what, since when, and how long it usually takes.
+func Describe(r remote.Run) string {
+	d := fmt.Sprintf("%s (%s: %s)", r.ID, r.Name, Short(r.Argv, 40))
+	at := r.StartedAt
+	if !r.PhaseSince.IsZero() {
+		at = r.PhaseSince
+	}
+	switch r.Phase {
+	case remote.PhaseWaiting:
+		return d + " waits itself, for " + remote.Took(time.Since(at))
+	case remote.PhaseFirst:
+		d += " in its first command"
+	}
+	d += " for " + remote.Took(time.Since(at))
+	if r.UsualSec >= 1 && r.Phase != remote.PhaseFirst {
+		d += ", usually " + remote.Took(time.Duration(r.UsualSec*float64(time.Second)))
+	}
+	return d
+}
+
+// Short is a command on one line of at most n bytes.
+func Short(argv []string, n int) string {
+	c := strings.Join(strings.Fields(strings.Join(argv, " ")), " ")
+	if len(c) > n {
+		c = strings.ToValidUTF8(c[:n-3], "") + "..."
+	}
+	return c
 }
 
 // Key names what a command is, so that what one run used says something of

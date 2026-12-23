@@ -14,11 +14,11 @@ import (
 // the user can and write outside the home where the user can.
 type confiner struct {
 	why  string // why there is none ("" = there is)
-	wrap func(repo, slot, run string) []string
+	wrap func(repo, slot, run string, more []string) []string
 }
 
 func open(why string) confiner {
-	return confiner{why: why, wrap: func(string, string, string) []string { return nil }}
+	return confiner{why: why, wrap: func(string, string, string, []string) []string { return nil }}
 }
 
 // caches are the places in a home that toolchains write to, and the tool
@@ -67,4 +67,9 @@ func real(p string) string {
 		return r
 	}
 	return p
+}
+
+func globbed(g string) []string {
+	m, _ := filepath.Glob(g)
+	return m
 }

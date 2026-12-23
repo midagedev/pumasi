@@ -47,7 +47,7 @@ func runAgent(args []string) error {
 		return err
 	}
 	h := &remote.Host{Root: p.work, Slots: max(1, hc.Slots), DiskCap: hc.Disk, Path: hc.Path, Env: hc.Env, Private: baseDir(),
-		Nice: hc.Kind == "desktop", OpenHome: hc.OpenHome, Log: log}
+		Nice: hc.Kind == "desktop", OpenHome: hc.OpenHome, Conf: p.rules, Log: log}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	go h.Loop(ctx)

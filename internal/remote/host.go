@@ -30,12 +30,13 @@ import (
 //
 //	<Root>/<repo>/git/           bare; refs/slots/<n> is what slot n holds
 //	<Root>/<repo>/slot-<n>/      a checkout and whatever builds left in it
-//	<Root>/<repo>/slot-<n>.lock  locked by the shell of the run in it
+//	<Root>/<repo>/slot-<n>.lock  locked by the supervisor of the run in it
 //	<Root>/<repo>/slot-<n>.json  slotState
-//	<Root>/runs/<id>/            run.json, out, err, exit, files.tar
+//	<Root>/runs/<id>/            run.json, spec.json, phase.json, out, err, done.json, exit, files.tar
+//	<Root>/locks/, queue/        what runs hold and wait for (supervise.go)
 //
-// A run is not tied to this process: its shell holds the slot's lock and
-// leaves the exit code in a file.
+// A run is not tied to this process: its supervisor, a process of its own,
+// holds the slot's lock and leaves the exit code in a file.
 type Host struct {
 	Root    string
 	Slots   int               // checkouts of one repository at once
@@ -46,7 +47,9 @@ type Host struct {
 	Private string            // no command writes here, whatever else it may ("" = Root)
 	// OpenHome lets commands write anywhere in the user's home.
 	OpenHome bool
-	Log      *slog.Logger
+	// Conf is host.yaml (Rules; "" or missing = none).
+	Conf string
+	Log  *slog.Logger
 
 	mu    sync.Mutex   // choosing a slot, and what writes a bare repository's refs and worktrees
 	packs sync.RWMutex // held for writing while a repository is made or its unused objects are dropped
@@ -63,6 +66,13 @@ type Host struct {
 		at   time.Time
 		usec uint64
 	}
+	conf struct {
+		Rules
+		err  error
+		mod  time.Time
+		size int64
+	}
+	seen    watch
 	usecs   map[string]uint64 // cpu time of running runs at prev.at
 	measure chan string       // slots whose size may have changed
 }
@@ -84,6 +94,7 @@ type slotState struct {
 }
 
 var (
+	nameRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	hexRE   = regexp.MustCompile(`^[0-9a-f]{16}$`)
 	oidRE   = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 	runIDRE = regexp.MustCompile(`^r-[0-9a-f]{12}$`)
@@ -94,6 +105,10 @@ var errBusy = errors.New("every checkout of this repository is in use")
 func (h *Host) init() {
 	h.once.Do(func() {
 		h.runs, h.usecs, h.measure = map[string]*tracked{}, map[string]uint64{}, make(chan string, 64)
+		h.seen = watch{}
+		for _, d := range []string{"locks", "queue", "runs"} {
+			_ = os.MkdirAll(filepath.Join(h.Root, d), 0o700)
+		}
 		if h.Path == "" {
 			h.Path = os.Getenv("PATH")
 		}
@@ -252,7 +267,7 @@ func (h *Host) start(ctx context.Context, req StartRequest) (Started, error) {
 	if err != nil {
 		return Started{}, err
 	}
-	defer lock.Close() // the run's shell has its own hold on it
+	defer lock.Close() // the run's supervisor has its own hold on it
 	if err := h.checkout(ctx, req, n, st, from == "new"); err != nil {
 		return Started{}, err
 	}
@@ -362,24 +377,6 @@ func (h *Host) checkout(ctx context.Context, req StartRequest, n int, st slotSta
 	return nil
 }
 
-// runScript: $1 = the run's directory, $2 = the checkout, $3 = where in it to run, then the command.
-// The shell alone holds the slot's lock (fd 3), so something the command left
-// behind does not keep the slot. It outlives a SIGTERM to write the exit code.
-// PUMASI_GET holds a path or glob a line; what is there of them is packed
-// while the slot is still this run's. Splitting it runs nothing in it.
-const runScript = `trap : TERM INT HUP
-r=$1 top=$2 d=$3; shift 3
-get=$PUMASI_GET; unset PUMASI_GET
-if cd "$d"; then "$@" 3>&- </dev/null; c=$?; else c=125; fi
-if [ -n "$get" ] && cd "$top"; then
-  IFS='
-'
-  set --
-  for p in $get; do if [ -e "$p" ] || [ -L "$p" ]; then set -- "$@" "$p"; fi; done
-  if [ $# -gt 0 ]; then COPYFILE_DISABLE=1 tar -cf "$r/files.tar" -- "$@"; else tar -cf "$r/files.tar" -T /dev/null; fi
-fi
-echo $c > "$r/exit.tmp" && mv "$r/exit.tmp" "$r/exit"`
-
 func (h *Host) launch(id string, req StartRequest, slot int, lock *os.File) error {
 	dir := h.dir(id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -396,14 +393,43 @@ func (h *Host) launch(id string, req StartRequest, slot int, lock *os.File) erro
 	}
 	defer stderr.Close()
 	top := h.slot(req.Repo, slot)
-	at := filepath.Join(top, filepath.FromSlash(req.Dir))
-	argv := append(h.confine.wrap(filepath.Join(h.Root, req.Repo), top, dir),
-		append([]string{"/bin/sh", "-c", runScript, "sh", dir, top, at}, req.Argv...)...)
+	rules := h.rules()
+	base := hostEnv(os.Environ(), h.Path, h.Env, rules.Env)
+	profile, err := rules.profileEnv(base)
+	if err != nil {
+		return err
+	}
+	sp := spec{ID: id, Root: h.Root, Top: top, At: filepath.Join(top, filepath.FromSlash(req.Dir)), First: req.First, Argv: req.Argv, Get: req.Get,
+		MemLimit: cmp.Or(req.MemLimit, rules.maxMem), Class: req.Class, Always: rules.Always, Uses: map[string]Resource{}}
+	if req.Exclusive {
+		sp.Exclusive = &rules.Exclusive
+	}
+	for _, u := range req.Use {
+		r, ok := rules.Resources[u]
+		if !ok {
+			return fmt.Errorf("this host has no resource %q", u)
+		}
+		sp.Uses[u] = r
+	}
+	if !rules.OpenHome {
+		sp.Wrap = h.confine.wrap(filepath.Join(h.Root, req.Repo), top, dir, rules.Write)
+	}
+	if sp.MemLimit > 0 {
+		sp.Cap = h.capMem(sp.MemLimit)
+	}
+	if err := writeJSON(filepath.Join(dir, "spec.json"), sp); err != nil {
+		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	argv := []string{exe, "supervise", dir}
 	if h.Nice {
 		argv = append([]string{"nice", "-n", "10"}, argv...)
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Env = append(hostEnv(os.Environ(), h.Path, h.Env, req.Env), "PUMASI_GET="+strings.Join(req.Get, "\n"))
+	cmd.Env = hostEnv(base, h.Path, h.Env, rules.Env, profile, map[string]string{"PUMASI_RUN": id}, req.Env)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.ExtraFiles = []*os.File{lock} // fd 3
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -411,7 +437,8 @@ func (h *Host) launch(id string, req StartRequest, slot int, lock *os.File) erro
 		return err
 	}
 	t := &tracked{ours: true, Pid: cmd.Process.Pid, Lock: h.slot(req.Repo, slot) + ".lock", Run: Run{ID: id, Repo: req.Repo, Worktree: req.Worktree,
-		Name: req.Name, Dir: req.Dir, Argv: req.Argv, Get: req.Get, Key: req.Key, CPUs: req.CPUs, Mem: req.Mem, Slot: slot, StartedAt: time.Now()}}
+		Name: req.Name, Dir: req.Dir, Argv: req.Argv, Get: req.Get, Key: req.Key, CPUs: req.CPUs, Mem: req.Mem, Slot: slot, StartedAt: time.Now(),
+		Needs: req.Needs, UsualSec: req.UsualSec, MemLimit: sp.MemLimit}}
 	h.live.Lock()
 	h.runs[id] = t
 	err = writeJSON(filepath.Join(dir, "run.json"), t)
@@ -419,41 +446,30 @@ func (h *Host) launch(id string, req StartRequest, slot int, lock *os.File) erro
 	h.Log.Info("run", "id", id, "slot", slot, "argv", req.Argv)
 	go func() {
 		_ = cmd.Wait() // reap it; the exit code is in the file
-		// What the command left running would write into the next run's tree.
+		// Only there when the supervisor was killed.
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		ru, _ := cmd.ProcessState.SysUsage().(*syscall.Rusage)
-		h.ended(t, ru)
+		h.ended(t)
 	}()
 	return err
 }
 
-// ended records how a run ended, once. ru is what the system says of its
-// processes, when this process was their parent: runs too short to be sampled
-// are measured after all.
-func (h *Host) ended(t *tracked, ru *syscall.Rusage) {
+// ended records how a run ended, once.
+func (h *Host) ended(t *tracked) {
 	h.live.Lock()
 	defer h.live.Unlock()
 	if t.EndedAt != nil {
 		return
 	}
 	at := time.Now()
-	p := filepath.Join(h.dir(t.ID), "exit")
-	if b, err := os.ReadFile(p); err == nil {
-		if c, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
-			t.Exit = &c
-		}
-		if fi, err := os.Stat(p); err == nil {
-			at = fi.ModTime() // when it really ended, not when it was noticed
+	if fi, err := os.Stat(filepath.Join(h.dir(t.ID), "exit")); err == nil {
+		at = fi.ModTime() // when it really ended, not when it was noticed
+		if o, err := readJSON[outcome](filepath.Join(h.dir(t.ID), "done.json")); err == nil {
+			t.Exit, t.BusySec, t.MainSec, t.Load, t.OverMem = &o.Exit, o.BusySec, o.MainSec, o.Load, o.OverMem
+			// A run too short to be sampled is measured after all.
+			t.CPUSec, t.MemPeak = max(t.CPUSec, o.CPUSec), max(t.MemPeak, o.Peak)
 		}
 	}
-	if ru != nil {
-		t.CPUSec = max(t.CPUSec, time.Duration(ru.Utime.Nano()+ru.Stime.Nano()).Seconds())
-		peak := int64(ru.Maxrss) // of the largest process
-		if runtime.GOOS == "linux" {
-			peak <<= 10
-		}
-		t.MemPeak = max(t.MemPeak, peak)
-	}
+	t.Phase, t.Why, t.PhaseSince = "", "", time.Time{}
 	t.EndedAt, t.CPUNow, t.MemNow = &at, 0, 0
 	delete(h.usecs, t.ID)
 	if err := writeJSON(filepath.Join(h.dir(t.ID), "run.json"), t); err != nil {
@@ -491,7 +507,7 @@ func (h *Host) run(id string) (*tracked, bool) {
 	return t, ok && runIDRE.MatchString(id)
 }
 
-// alive: the run's shell still holds its slot. A pid alone could by now be
+// alive: the run's supervisor still holds its slot. A pid alone could by now be
 // another process's. (A later run in the same slot is only started once this
 // one's shell is gone, and then the pid's process group is another one.)
 func (h *Host) alive(t *tracked) bool {
@@ -616,7 +632,7 @@ func (h *Host) follow(w http.ResponseWriter, r *http.Request) {
 	if b, err := os.ReadFile(filepath.Join(dir, "exit")); err == nil {
 		msg = strings.TrimSpace(string(b))
 	} else {
-		kind, msg = frameLost, "its shell was killed, or the machine went down"
+		kind, msg = frameLost, "its supervisor was killed, or the machine went down"
 	}
 	_, _ = w.Write(append(frameHead(kind, len(msg)), msg...))
 }
@@ -637,6 +653,24 @@ func (h *Host) Loop(ctx context.Context) {
 	}
 }
 
+// rules reads host.yaml again when it changed.
+func (h *Host) rules() Rules {
+	h.live.Lock()
+	defer h.live.Unlock()
+	c := &h.conf
+	fi, err := os.Stat(h.Conf)
+	switch {
+	case err != nil:
+		c.Rules, c.err, c.mod = Rules{}, nil, time.Time{}
+	case !fi.ModTime().Equal(c.mod) || fi.Size() != c.size:
+		c.mod, c.size = fi.ModTime(), fi.Size()
+		if c.Rules, c.err = readRules(h.Conf); c.err != nil {
+			h.Log.Warn("host.yaml", "err", c.err)
+		}
+	}
+	return c.Rules
+}
+
 // open lists the runs that go on, and records the end of those that do not
 // and that no parent of theirs will.
 func (h *Host) open() (going []*tracked) {
@@ -652,7 +686,7 @@ func (h *Host) open() (going []*tracked) {
 		if h.alive(t) {
 			going = append(going, t)
 		} else if !t.ours {
-			h.ended(t, nil)
+			h.ended(t)
 		}
 	}
 	return going
@@ -674,6 +708,14 @@ func (h *Host) Sample() {
 	m, err := meter.ReadHost()
 	if err != nil {
 		h.Log.Warn("measure host", "err", err)
+	}
+	rules := h.rules()
+	hold, res := h.seen.busy(rules.Always), map[string]ResourceState{}
+	for name, r := range rules.Resources {
+		// A lock a run holds shows as busy too; the hub looks at the runs first.
+		w := r.Waits
+		w.WaitLocks = slices.Concat(w.WaitLocks, r.Locks.Locks)
+		res[name] = ResourceState{Count: r.Count, Busy: h.seen.busy(w)}
 	}
 	now := time.Now()
 	var fs syscall.Statfs_t
@@ -703,13 +745,24 @@ func (h *Host) Sample() {
 	s := State{OS: OSName(runtime.GOOS), Arch: runtime.GOARCH, CPUs: float64(runtime.NumCPU()), Mem: m.Mem, At: now,
 		OthersMem: max(0, m.Mem-m.MemAvail-runsMem), OthersCPU: h.host.OthersCPU, Pressure: m.Pressure, Closed: m.Closed,
 		DiskFree: int64(fs.Bavail) * int64(fs.Bsize), DiskTotal: int64(fs.Blocks) * int64(fs.Bsize), DiskCap: h.DiskCap,
-		OpenHome: h.confine.why, MaxSlots: h.Slots}
+		OpenHome: h.confine.why, MaxSlots: h.Slots, Hold: hold, Resources: res}
+	if rules.OpenHome {
+		s.OpenHome = "its host.yaml says open_home"
+	}
+	if h.conf.err != nil {
+		s.Closed = "its host.yaml is wrong: " + h.conf.err.Error()
+	}
 	if m.InputIdle != nil {
 		sec := int64(m.InputIdle.Seconds())
 		s.IdleSec = &sec
 	}
 	if !first && dt > 0.2 && m.CPUUsec >= h.prev.usec {
 		s.OthersCPU = max(0, float64(m.CPUUsec-h.prev.usec)-float64(runsUsec)) / 1e6 / dt
+	}
+	for _, t := range roots {
+		if t.EndedAt == nil && t.Phase == PhaseMain && t.PhaseSince.Before(h.prev.at) {
+			t.OthersMax = max(t.OthersMax, s.OthersCPU)
+		}
 	}
 	h.prev.at, h.prev.usec, h.host = now, m.CPUUsec, s
 }
@@ -720,6 +773,11 @@ func (h *Host) State() State {
 	s := h.host
 	s.Runs = []Run{}
 	for _, t := range h.runs {
+		if t.EndedAt == nil {
+			if p, err := readJSON[phase](filepath.Join(h.dir(t.ID), "phase.json")); err == nil {
+				t.Phase, t.Why, t.PhaseSince = p.Phase, p.Why, p.Since
+			}
+		}
 		s.Runs = append(s.Runs, t.Run)
 	}
 	h.live.Unlock()

@@ -20,6 +20,11 @@ import (
 	"github.com/midagedev/pumasi/internal/remote"
 )
 
+func TestMain(m *testing.M) {
+	remote.Inner(os.Args[1:]) // the hosts start themselves
+	os.Exit(m.Run())
+}
+
 type rig struct {
 	t     *testing.T
 	dir   string
@@ -41,7 +46,13 @@ func (r *rig) up(addr string) (stop func()) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if r.addr, err = h.Listen(addr); err != nil {
+	for range 50 { // another test's connection may have the port for a moment
+		if r.addr, err = h.Listen(addr); err == nil {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err != nil {
 		r.t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

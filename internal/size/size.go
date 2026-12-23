@@ -6,19 +6,22 @@ package size
 import (
 	"fmt"
 	"math"
+	"slices"
 )
 
 // Sample is one finished run.
 type Sample struct {
-	CPUs float64 `json:"cpus"` // cores used on average
-	Mem  int64   `json:"mem"`  // the most memory seen
+	CPUs float64 `json:"cpus"`          // cores used on average
+	Mem  int64   `json:"mem"`           // the most memory seen
+	Sec  float64 `json:"sec,omitempty"` // how long it took
 }
 
 // Estimate is what the next run is expected to use.
 type Estimate struct {
 	CPUs float64 `json:"cpus"`
 	Mem  int64   `json:"mem"`
-	From string  `json:"from"` // where the numbers come from, for people
+	Sec  float64 `json:"sec,omitempty"` // how long it takes, half the times (0 = not known)
+	From string  `json:"from"`          // where the numbers come from, for people
 }
 
 const (
@@ -43,6 +46,12 @@ func Learn(own, others []Sample) Estimate {
 	switch {
 	case len(own) > 0:
 		e := top(own)
+		secs := make([]float64, len(own))
+		for i, r := range own {
+			secs[i] = r.Sec
+		}
+		slices.Sort(secs)
+		e.Sec = secs[len(secs)/2]
 		e.From = fmt.Sprintf("learned from %d runs", len(own))
 		if len(own) == 1 {
 			e.From = "learned from 1 run"

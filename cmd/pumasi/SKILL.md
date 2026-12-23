@@ -24,6 +24,17 @@ Do not commit, push or copy anything first: tracked files as they are now and ne
 - **Exit code 125** is pumasi's own failure (no hub, no host, a tree that cannot be sent); the reason is on stderr. Any other code is the command's.
 - Lines on stderr that begin with `pumasi:` are not the command's output.
 
+## A GPU, a benchmark, much memory
+
+- `--use gpu`: the command gets the card to itself among pumasi's commands and any lock the host's owner named. `pumasi hosts` lists what a host has.
+- **Do not build while holding the card.** Build in `--first`, which runs before in the same checkout without it:
+  `pumasi run --use gpu --first 'cargo build --release --bin gate' -- target/release/gate`.
+  Two separate `pumasi run` calls are not the same: the second may get another checkout, with another worktree's binary in it.
+- `--exclusive`: nothing else of pumasi runs on the host meanwhile. For timing. At the end stderr says how quiet the machine was; read it before you trust the numbers.
+- `--mem 100G` for a command that needs much memory: that much is kept for it, and it is ended (137) when it uses more.
+- `--priority high` only when the user wants it before others' commands.
+- If the repository has `.pumasi.yaml`, its rules add such flags by themselves. `this repository wants --env X=...` means: decide X, do not guess it away.
+
 ## Long commands
 
 A command longer than your tool's time limit is stopped when the tool stops `pumasi run`. Start it detached instead:
@@ -39,7 +50,7 @@ If the connection breaks, the command goes on there; `pumasi attach` picks it up
 
 ## When it waits or refuses
 
-- `pumasi: waiting: <host>: <reason>`: there is no room now, and it starts by itself. Let it wait, or use `--wait 2m`. Use `--or-local` only if running it on this machine is acceptable.
+- `pumasi: waiting: <host>: <reason>`: it waits, and starts by itself. The reason names who has what is needed and for how long; a line comes at least once a minute, so a silent command is not a waiting one. `pumasi runs` shows the whole line. Let it wait, or use `--wait 2m`. Use `--or-local` only if running it on this machine is acceptable.
 - `pumasi hosts` shows the machines and why one takes nothing. `--os linux`, `--os macos` or `--host NAME` choose.
 - `not all of this working tree can be sent`: a submodule with content or git LFS. Run the command here.
 - A command that is missing on the host: tell the user what is not installed there. Do not install system software yourself.

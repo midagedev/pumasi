@@ -50,11 +50,30 @@ func TestRepoFile(t *testing.T) {
 	}
 }
 
+func TestRulesOfTheRepository(t *testing.T) {
+	f := repoFile{OS: "linux", With: []string{".env"}, Rules: []repoRule{
+		{Match: "*gpu-gate.sh*", Use: []string{"gpu"}, NeedEnv: []string{"TIER"}},
+		{Match: "bench *", Exclusive: true, Mem: "100G"},
+	}}
+	o := runOpts{env: envFlag{}, argv: []string{"bash", "tools/gpu-gate.sh", "x"}}
+	if err := f.apply(&o); err == nil {
+		t.Error("a missing variable was let through")
+	}
+	o = runOpts{env: envFlag{"TIER": "real"}, argv: o.argv}
+	if err := f.apply(&o); err != nil || len(o.need.Use) != 1 || o.need.Exclusive || o.need.OS != "linux" || len(o.repoWith) != 1 {
+		t.Errorf("%+v %v", o, err)
+	}
+	o = runOpts{env: envFlag{}, argv: []string{"bench", "a"}}
+	if err := f.apply(&o); err != nil || !o.need.Exclusive || o.need.Mem != 100<<30 || !o.need.MemAsked || len(o.need.Use) != 0 {
+		t.Errorf("%+v %v", o, err)
+	}
+}
+
 // Every command and flag the skill shows must exist.
 func TestTheSkillIsTrue(t *testing.T) {
 	src, _ := os.ReadFile("run.go")
 	runs, _ := os.ReadFile("runs.go")
-	for _, f := range []string{"get", "with", "env", "wait", "or-local", "os", "host", "tail"} {
+	for _, f := range []string{"get", "with", "env", "wait", "or-local", "os", "host", "tail", "use", "first", "exclusive", "mem", "priority"} {
 		if !strings.Contains(skill, "--"+f) {
 			t.Errorf("the skill does not mention --%s", f)
 		}

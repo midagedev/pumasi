@@ -18,6 +18,8 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -87,10 +89,87 @@ func (e envFlag) Set(s string) error {
 // repoFile is .pumasi.yaml at the top of a working tree: flags every run of
 // the repository has. Paths are from the top.
 type repoFile struct {
-	OS   string   `yaml:"os"`
-	With []string `yaml:"with"` // sent when they are there
-	Get  []string `yaml:"get"`
-	Env  []string `yaml:"env"` // NAME (when it is set) or NAME=VALUE
+	Rules []repoRule `yaml:"rules"`
+	OS    string     `yaml:"os"`
+	With  []string   `yaml:"with"` // sent when they are there
+	Get   []string   `yaml:"get"`
+	Env   []string   `yaml:"env"` // NAME (when it is set) or NAME=VALUE
+}
+
+// repoRule adds flags to the commands it matches, so that nobody forgets them.
+type repoRule struct {
+	Match     string   `yaml:"match"` // a glob over the whole command (and the first one): * is anything
+	Use       []string `yaml:"use"`
+	Exclusive bool     `yaml:"exclusive"`
+	OS        string   `yaml:"os"`
+	Host      string   `yaml:"host"`
+	Mem       string   `yaml:"mem"`
+	Env       []string `yaml:"env"`
+	With      []string `yaml:"with"`
+	Get       []string `yaml:"get"`
+	// NeedEnv: refuse the command unless --env (or env here) sets these.
+	NeedEnv []string `yaml:"need_env"`
+}
+
+func (r repoRule) matches(command string) bool {
+	parts := strings.Split(r.Match, "*")
+	for i, p := range parts {
+		parts[i] = regexp.QuoteMeta(p)
+	}
+	return regexp.MustCompile(`(?s)^` + strings.Join(parts, ".*") + `$`).MatchString(command)
+}
+
+// apply puts what the repository says under what the command line says.
+func (f repoFile) apply(o *runOpts) error {
+	setEnv := func(list []string) {
+		for _, e := range list {
+			k, _, given := strings.Cut(e, "=")
+			if _, dup := o.env[k]; dup {
+				continue
+			}
+			if _, set := os.LookupEnv(k); given || set {
+				_ = o.env.Set(e)
+			}
+		}
+	}
+	command := strings.Join(o.argv, " ")
+	for _, r := range f.Rules {
+		if r.Match == "" || (!r.matches(command) && (o.need.First == "" || !r.matches(o.need.First))) {
+			continue
+		}
+		for _, u := range r.Use {
+			if !slices.Contains(o.need.Use, u) {
+				o.need.Use = append(o.need.Use, u)
+			}
+		}
+		o.need.Exclusive = o.need.Exclusive || r.Exclusive
+		if o.need.Host == "" {
+			o.need.Host = r.Host
+		}
+		if o.need.OS == "" {
+			o.need.OS = r.OS
+		}
+		if o.need.Mem == 0 {
+			var err error
+			if o.need.Mem, err = parseBytes(r.Mem); err != nil {
+				return fmt.Errorf(".pumasi.yaml: %s: mem: %w", r.Match, err)
+			}
+		}
+		setEnv(r.Env)
+		o.repoWith, o.repoGet = append(o.repoWith, r.With...), append(o.repoGet, r.Get...)
+		for _, k := range r.NeedEnv {
+			if _, ok := o.env[k]; !ok {
+				return fmt.Errorf("this repository wants --env %s=... with %q (.pumasi.yaml)", k, r.Match)
+			}
+		}
+	}
+	setEnv(f.Env)
+	o.repoWith, o.repoGet = append(o.repoWith, f.With...), append(o.repoGet, f.Get...)
+	if o.need.OS == "" && o.need.Host == "" {
+		o.need.OS = f.OS
+	}
+	o.need.MemAsked = o.need.Mem > 0
+	return nil
 }
 
 func readRepoFile(top string) (repoFile, error) {
@@ -111,15 +190,16 @@ func readRepoFile(top string) (repoFile, error) {
 }
 
 type runOpts struct {
-	need      hub.Need
-	env       envFlag
-	with, get listFlag
-	wait      time.Duration
-	waitSet   bool
-	orLocal   bool
-	detach    bool
-	verbose   bool
-	argv      []string
+	need              hub.Need
+	env               envFlag
+	with, get         listFlag
+	wait              time.Duration
+	waitSet           bool
+	orLocal           bool
+	detach            bool
+	verbose           bool
+	argv              []string
+	repoWith, repoGet []string // of .pumasi.yaml, from the top of the tree
 }
 
 func runRun(args []string) error {
@@ -128,7 +208,12 @@ func runRun(args []string) error {
 	fs.StringVar(&o.need.Host, "host", "", "only on this host")
 	fs.StringVar(&o.need.OS, "os", "", "only on linux or macos")
 	fs.Float64Var(&o.need.CPUs, "cpus", 0, "cores to keep for it (default: as learned)")
-	mem := fs.String("mem", "", "memory to keep for it, e.g. 6G (default: as learned)")
+	mem := fs.String("mem", "", "memory to keep for it, e.g. 6G, and to end it at when it uses more (default: as learned, no end)")
+	use := listFlag{}
+	fs.Var(&use, "use", "a resource of the host to hold while it runs, e.g. gpu (repeatable)")
+	fs.BoolVar(&o.need.Exclusive, "exclusive", false, "only when no other command runs on the host, and none starts meanwhile (a benchmark)")
+	fs.StringVar(&o.need.First, "first", "", "a shell command to run before it in the same checkout, without --use and --exclusive (the build)")
+	priority := fs.String("priority", "normal", "high, normal or low: the place in the line")
 	fs.Var(o.env, "env", "NAME or NAME=VALUE to set for the command (repeatable)")
 	fs.Var(&o.with, "with", "a file or directory to send although .gitignore names it (repeatable)")
 	fs.Var(&o.get, "get", "a file or glob to bring back when the command ends (repeatable)")
@@ -150,6 +235,10 @@ func runRun(args []string) error {
 	}
 	if o.need.OS != "" && o.need.OS != "linux" && o.need.OS != "macos" {
 		return fmt.Errorf("--os %s: linux or macos", o.need.OS)
+	}
+	o.need.Use = use
+	if o.need.Class = slices.Index([]string{"high", "normal", "low"}, *priority); o.need.Class < 0 {
+		return fmt.Errorf("--priority %s: high, normal or low", *priority)
 	}
 	var err error
 	if o.need.Mem, err = parseBytes(*mem); err != nil {
@@ -186,7 +275,7 @@ func runRun(args []string) error {
 		fmt.Println(r.id)
 		return nil
 	}
-	return follow(ctx, r.id, sig, r.top)
+	return follow(ctx, r.id, sig, r.top, o.need.Exclusive || o.verbose)
 }
 
 var errRunHere = errors.New("run it here")
@@ -210,11 +299,17 @@ func begin(ctx context.Context, o runOpts) (begun, error) {
 	if err != nil {
 		return begun{}, err
 	}
+	if err := rf.apply(&o); err != nil {
+		return begun{}, err
+	}
+	if o.orLocal && (len(o.need.Use) > 0 || o.need.Exclusive) {
+		return begun{}, errors.New("--or-local does not go with --use or --exclusive: nothing here holds them")
+	}
 	var with, get []string
 	for _, p := range o.with {
 		with = append(with, path.Join(prefix, filepath.ToSlash(p)))
 	}
-	for _, p := range rf.With {
+	for _, p := range o.repoWith {
 		if _, err := os.Lstat(filepath.Join(top, p)); err == nil {
 			with = append(with, p)
 		}
@@ -222,25 +317,12 @@ func begin(ctx context.Context, o runOpts) (begun, error) {
 	for _, p := range o.get {
 		get = append(get, path.Join(prefix, filepath.ToSlash(p)))
 	}
-	get = append(get, rf.Get...)
+	get = append(get, o.repoGet...)
 	for _, p := range get {
 		if !filepath.IsLocal(p) {
 			return begun{}, fmt.Errorf("--get %s: not inside the working tree", p)
 		}
 	}
-	for _, e := range rf.Env {
-		k, _, given := strings.Cut(e, "=")
-		if _, dup := o.env[k]; dup {
-			continue
-		}
-		if _, set := os.LookupEnv(k); given || set {
-			_ = o.env.Set(e)
-		}
-	}
-	if o.need.OS == "" && o.need.Host == "" {
-		o.need.OS = rf.OS
-	}
-
 	t0 := time.Now()
 	state := filepath.Join(baseDir(), "client")
 	if err := os.MkdirAll(state, 0o700); err != nil {
@@ -252,6 +334,10 @@ func begin(ctx context.Context, o runOpts) (begun, error) {
 	}
 	t1 := time.Now()
 	o.need.Repo, o.need.Worktree, o.need.Key = s.Repo, s.Worktree, hub.Key(o.argv)
+	if o.need.First != "" {
+		o.need.Key += " after " + hub.Key([]string{"sh", "-c", o.need.First})
+	}
+again:
 	p, release, err := findPlace(ctx, o)
 	if err != nil {
 		return begun{}, err
@@ -265,7 +351,15 @@ func begin(ctx context.Context, o runOpts) (begun, error) {
 	}
 	t3 := time.Now()
 	st, err := c.Start(ctx, remote.StartRequest{Repo: s.Repo, Worktree: s.Worktree, Name: filepath.Base(s.Top), Commit: s.Commit, Dir: s.Dir,
-		Argv: o.argv, Env: o.env, Get: get, Key: o.need.Key, CPUs: p.Size.CPUs, Mem: p.Size.Mem})
+		Argv: o.argv, Env: o.env, Get: get, Key: o.need.Key, CPUs: p.Size.CPUs, Mem: p.Size.Mem,
+		UsualSec: p.Size.Sec, Needs: o.need.Needs, MemLimit: limit(o.need)})
+	var no *remote.Refused
+	if errors.As(err, &no) && no.Code == http.StatusConflict { // someone was quicker
+		release()
+		fmt.Fprintf(os.Stderr, "pumasi: %s: %v; looking again\n", p.Host, err)
+		time.Sleep(time.Second)
+		goto again
+	}
 	if err != nil {
 		return begun{}, fmt.Errorf("start on %s: %w", p.Host, err)
 	}
@@ -281,6 +375,13 @@ func begin(ctx context.Context, o runOpts) (begun, error) {
 		b.top = s.Top
 	}
 	return b, nil
+}
+
+func limit(n hub.Need) int64 {
+	if n.MemAsked {
+		return n.Mem
+	}
+	return 0
 }
 
 // findPlace waits for a host. release gives the place back; the run holds its
@@ -355,6 +456,13 @@ func findPlace(ctx context.Context, o runOpts) (hub.Placed, func(), error) {
 
 // runHere is the command as if pumasi were not there.
 func runHere(o runOpts) error {
+	if o.need.First != "" {
+		first := o
+		first.need.First, first.argv = "", []string{"sh", "-c", o.need.First}
+		if err := runHere(first); err != nil {
+			return err
+		}
+	}
 	cmd := exec.Command(o.argv[0], o.argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = os.Environ()
@@ -387,7 +495,7 @@ func runHere(o runOpts) error {
 // follow prints a run's output until it ends, brings back its files and
 // returns its exit code. The first signal stops the command, the second only
 // this side.
-func follow(ctx context.Context, id string, sig <-chan os.Signal, top string) error {
+func follow(ctx context.Context, id string, sig <-chan os.Signal, top string, quiet bool) error {
 	c := anyRun()
 	go func() {
 		<-sig
@@ -411,6 +519,9 @@ func follow(ctx context.Context, id string, sig <-chan os.Signal, top string) er
 	if err != nil {
 		return err
 	}
+	if quiet {
+		sayHowQuiet(id)
+	}
 	if top != "" {
 		if err := bring(ctx, c, id, top); err != nil {
 			fmt.Fprintf(os.Stderr, "pumasi: the files were not brought back: %v (pumasi get %s tries again)\n", err, id)
@@ -423,6 +534,24 @@ func follow(ctx context.Context, id string, sig <-chan os.Signal, top string) er
 		return exitCode(code)
 	}
 	return nil
+}
+
+// sayHowQuiet tells what else the machine did during a run.
+func sayHowQuiet(id string) {
+	var rs []hub.RunInfo
+	for range 10 { // the host takes a moment to write it down
+		if err := ask("GET", "/runs", &rs); err != nil {
+			return
+		}
+		for _, r := range rs {
+			if r.ID == id && r.EndedAt != nil {
+				fmt.Fprintf(os.Stderr, "pumasi: %s took %s; load average %.1f when it began, %.1f at its end; others used at most %.1f cores meanwhile\n",
+					r.Host, remote.Took(time.Duration(r.MainSec*float64(time.Second))), r.Load[0], r.Load[1], r.OthersMax)
+				return
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 func bring(ctx context.Context, c *remote.Client, id, top string) error {

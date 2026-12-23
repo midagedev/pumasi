@@ -53,6 +53,16 @@ pumasi logs $id --tail 40; pumasi attach $id; pumasi stop $id
 pumasi runs; pumasi hosts                        # --json for programs
 ```
 
+Machines with a GPU, benchmarks, and commands that must not disturb each other:
+
+```sh
+pumasi run --use gpu --first 'cargo build --release' -- target/release/gate   # build without the card, run with it
+pumasi run --exclusive -- ./bench.sh             # alone on the host; says how quiet it was
+pumasi run --mem 100G -- ./load-model            # kept for it, and ended when it uses more
+```
+
+What a host has, and which locks of others to respect, its owner writes in `host.yaml`: [docs/hosts.md](docs/hosts.md).
+
 A repository can keep flags of its own in `.pumasi.yaml`:
 
 ```yaml
@@ -60,6 +70,10 @@ os: linux
 with: [.env.test]        # sent when it is there
 get: [Cargo.lock]
 env: [CI=1, API_URL]     # a value, or the value it has here
+rules:                   # flags for the commands they match, so that nobody forgets them
+  - match: "*gpu-gate.sh*"
+    use: [gpu]
+    need_env: [TIER]     # refused without --env TIER=...
 ```
 
 ## What it does for you
@@ -99,7 +113,8 @@ More, with a comparison to building in place and to rsync, is in [docs/design.md
 - **A terminal or input**: stdin is empty.
 - **Dependencies outside the repository** (`path = "../lib"`): not sent.
 - **Git history on the host**: `git log` and `git describe` find a single commit.
-- **Limits**: a command that grows past its learned size is not stopped, only counted.
+- **Limits by itself**: without `--mem` or the host's `max_mem`, a command that grows past its learned size is only counted.
+- **GPU memory**: `--use gpu` is a place in a line, not a measurement.
 - **Windows as a host**, other than through WSL.
 
 ## Status

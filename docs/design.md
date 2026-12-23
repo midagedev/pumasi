@@ -34,7 +34,7 @@ A checkout goes when nothing used it for a month, when all of them take more tha
 
 ## A run
 
-The run's shell holds the slot's lock and writes the exit code to a file. It is no child the agent must keep: the agent can end, be replaced by a new build, and find the run again. Output is two files; a client reads them from an offset, so a broken connection loses nothing. After the command ends, everything left of its process group is killed.
+Each run has a supervisor, a small process of its own (`internal/remote/supervise.go`). It holds the slot's lock, waits for what the command needs, runs it, and writes the exit code to a file. It needs neither the agent nor the hub: they can end, be replaced by a new build, and find the run again. Output is two files; a client reads them from an offset, so a broken connection loses nothing. After the command ends, everything left of its process group is killed.
 
 The first Ctrl-C stops the command. SIGKILL and a lost connection do not.
 
@@ -51,6 +51,20 @@ Among the others: one where this worktree ran, then one that has the repository,
 What a command needs is learned from the last ten runs of its kind in the repository (`cargo test`, or the whole script for `sh -c`), else guessed from the repository's other commands, else 2 cores and 4 GB. Cores are capped at half a machine: a build is only slower with fewer. `--cpus` and `--mem` say otherwise.
 
 When there is no room the command waits. Smaller ones may pass it for two minutes. After that the hosts it could use are kept for it.
+
+## Resources, the machine alone, and the locks of others
+
+These are decided on the host, by the supervisors, with `flock`: a lock is gone when its process is, however it ended. The hub looks at the same things first only to send a command where it need not wait.
+
+- **A resource** (`--use gpu`) is a lock file for each unit, besides the locks `host.yaml` names. A run takes all it needs or nothing, so two runs cannot wait for each other.
+- **`--exclusive`**: the run takes the machine's lock, which keeps other commands from starting, and waits until those that run have ended. Every other run first marks itself active and then looks at that lock, so one of the two always sees the other.
+- **The line**: a waiting run has a file in `queue/`, named by priority and time and locked by the run. It waits for those before it that want the same.
+- **`--first`** runs in the slot the main command will use, and holds neither. Two separate runs could not promise that the binary is still there.
+- **Others** are asked with a shared lock, which other askers do not refuse. `quiet` covers scripts that let go of a lock for seconds between two steps.
+
+## Memory limits
+
+`--mem` and `max_mem` are enforced. Where `systemd-run --scope` works the kernel does it, in a cgroup without swap. Everywhere the supervisor also adds up the resident memory of the command's processes twice a second and kills them over the limit. Memory a driver takes outside the processes, as a GPU's on a machine with unified memory may be, is perhaps seen by neither. That was not tried.
 
 ## Home protection
 
@@ -89,4 +103,5 @@ A repository of 32,579 files, moving only. rsync ran with `-a --delete` and `.gi
 - Files changed with skip-worktree or assume-unchanged are sent as the index has them.
 - A file named by `--with` is stored on the host, in the snapshot, until its objects are dropped.
 - The first run after a lockfile change installs packages again in every slot.
-- Memory of a run on macOS is only counted; nothing there can cap it.
+- On macOS a command can pass its memory limit for up to half a second.
+- `always` has no exception for the one whose hold it is: who holds the machine by hand runs by hand, or uses `--exclusive`.

@@ -38,6 +38,23 @@ type StartRequest struct {
 	Key  string  `json:"key,omitempty"`
 	CPUs float64 `json:"cpus,omitempty"`
 	Mem  int64   `json:"mem,omitempty"`
+	// UsualSec: how long it took before (0 = not known).
+	UsualSec float64 `json:"usualSec,omitempty"`
+	Needs
+	// MemLimit ends it when it uses more (0 = the host's own limit).
+	MemLimit int64 `json:"memLimit,omitempty"`
+}
+
+// Needs is what a command needs besides room.
+type Needs struct {
+	// First is a shell command run before, in the same checkout, without
+	// what follows: a build that needs no card.
+	First string `json:"first,omitempty"`
+	// Use names resources of the host (Rules.Resources), held while the command runs.
+	Use []string `json:"use,omitempty"`
+	// Exclusive: no other run on the host meanwhile.
+	Exclusive bool `json:"exclusive,omitempty"`
+	Class     int  `json:"class"` // in the line: 0 before 1 before 2
 }
 
 // Started is the answer to it.
@@ -69,6 +86,19 @@ type Run struct {
 	CPUNow    float64    `json:"cpuNow"`
 	MemNow    int64      `json:"memNow"`
 	MemPeak   int64      `json:"memPeak"`
+	MemLimit  int64      `json:"memLimit,omitempty"`
+	OverMem   bool       `json:"overMem,omitempty"` // stopped at it
+	Needs
+	Phase      string    `json:"phase,omitempty"` // first | waiting | main; "" in an ended run
+	PhaseSince time.Time `json:"phaseSince,omitzero"`
+	Why        string    `json:"why,omitempty"` // what it waits for
+	UsualSec   float64   `json:"usualSec,omitempty"`
+	BusySec    float64   `json:"busySec,omitempty"` // of an ended run: its commands, without the waiting
+	MainSec    float64   `json:"mainSec,omitempty"` // the main command
+	// How quiet the machine was during the main command: its load average as
+	// it began and ended, and the most cores others used (sampled).
+	Load      [2]float64 `json:"load"`
+	OthersMax float64    `json:"othersMax"`
 }
 
 // Slot is one checkout a host keeps.
@@ -100,6 +130,15 @@ type State struct {
 	Slots    map[string][]Slot `json:"slots"` // by repository
 	Runs     []Run             `json:"runs"`
 	At       time.Time         `json:"at"`
+	// Hold: something outside pumasi has the machine (Rules.Always).
+	Hold      string                   `json:"hold,omitempty"`
+	Resources map[string]ResourceState `json:"resources,omitempty"`
+}
+
+// ResourceState is a resource as others leave it.
+type ResourceState struct {
+	Count int    `json:"count"`
+	Busy  string `json:"busy,omitempty"` // in use outside pumasi, by whom
 }
 
 // OSName is a GOOS as people say it.
