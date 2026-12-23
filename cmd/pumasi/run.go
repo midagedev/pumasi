@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -132,7 +133,7 @@ func (f repoFile) apply(o *runOpts) error {
 			}
 		}
 	}
-	command := strings.Join(o.argv, " ")
+	command := cmp.Or(o.as, strings.Join(o.argv, " "))
 	for _, r := range f.Rules {
 		if r.Match == "" || (!r.matches(command) && (o.need.First == "" || !r.matches(o.need.First))) {
 			continue
@@ -195,11 +196,20 @@ type runOpts struct {
 	with, get         listFlag
 	wait              time.Duration
 	waitSet           bool
+	as                string
 	orLocal           bool
 	detach            bool
 	verbose           bool
 	argv              []string
 	repoWith, repoGet []string // of .pumasi.yaml, from the top of the tree
+}
+
+// named is the command as rules match it and times are learned of it.
+func (o runOpts) named() []string {
+	if o.as != "" {
+		return []string{"sh", o.as}
+	}
+	return o.argv
 }
 
 func runRun(args []string) error {
@@ -219,6 +229,7 @@ func runRun(args []string) error {
 	fs.Var(&o.get, "get", "a file or glob to bring back when the command ends (repeatable)")
 	fs.DurationVar(&o.wait, "wait", 0, "wait at most this long for room (default: until there is)")
 	fs.BoolVar(&o.orLocal, "or-local", false, "run it here when there is no room, after --wait if given")
+	fs.StringVar(&o.as, "as", "", "what the command is, when a wrapper hides it (`runs` shows it, times are learned by it, rules match it)")
 	fs.BoolVar(&o.detach, "d", false, "print the run's id and return")
 	fs.BoolVar(&o.detach, "detach", false, "the same as -d")
 	fs.BoolVar(&o.verbose, "v", false, "say how long each step took")
@@ -333,7 +344,7 @@ func begin(ctx context.Context, o runOpts) (begun, error) {
 		return begun{}, err
 	}
 	t1 := time.Now()
-	o.need.Repo, o.need.Worktree, o.need.Commit, o.need.Key = s.Repo, s.Worktree, s.Commit, hub.Key(o.argv)
+	o.need.Repo, o.need.Worktree, o.need.Commit, o.need.Key = s.Repo, s.Worktree, s.Commit, hub.Key(o.named())
 	var giveUp *time.Time
 	if o.waitSet {
 		at := time.Now().Add(o.wait)
@@ -350,13 +361,20 @@ again:
 	defer release()
 	t2 := time.Now()
 	c := &remote.Client{HTTP: hubClient(), Base: "http://hub/on/" + url.PathEscape(p.Host)}
+	told := time.Now()
+	c.Sent = func(n int64) {
+		if time.Since(told) > 5*time.Second {
+			told = time.Now()
+			fmt.Fprintf(os.Stderr, "pumasi: sending the tree to %s: %.0f MB so far (after this only what changes)\n", p.Host, float64(n)/1e6)
+		}
+	}
 	n, err := c.Send(ctx, s)
 	if err != nil {
 		return begun{}, fmt.Errorf("send the tree to %s: %w", p.Host, err)
 	}
 	t3 := time.Now()
 	st, err := c.Start(ctx, remote.StartRequest{Repo: s.Repo, Worktree: s.Worktree, Name: filepath.Base(s.Top), Commit: s.Commit, Dir: s.Dir,
-		Argv: o.argv, Env: o.env, Get: get, Key: o.need.Key, CPUs: p.Size.CPUs, Mem: p.Size.Mem,
+		Argv: o.argv, As: o.as, Env: o.env, Get: get, Key: o.need.Key, CPUs: p.Size.CPUs, Mem: p.Size.Mem,
 		UsualSec: p.Size.Sec, Needs: o.need.Needs, MemLimit: limit(o.need), GiveUp: giveUp})
 	var no *remote.Refused
 	if errors.As(err, &no) && no.Code == http.StatusConflict { // someone was quicker

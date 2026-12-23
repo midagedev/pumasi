@@ -140,6 +140,19 @@ func TestAChangeInTheSecondOfTheAddIsSeen(t *testing.T) {
 	}
 }
 
+func TestTwoFirstSnapshotsAtOnce(t *testing.T) {
+	dir, state := repo(t), t.TempDir()
+	errs := make(chan error)
+	for range 6 {
+		go func() { _, err := Take(context.Background(), dir, state, nil); errs <- err }()
+	}
+	for range 6 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 func TestSendsOnlyWhatChanged(t *testing.T) {
 	r, dir := newRig(t), repo(t)
 	sh(t, dir, `dd if=/dev/urandom of=big bs=1024 count=2048 2>/dev/null; git add big`)

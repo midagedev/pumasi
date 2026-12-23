@@ -91,7 +91,7 @@ func runRuns(args []string) error {
 		if r.OverMem {
 			state += ", over its memory limit"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%.1f\t%s\t%s\n", r.ID, r.Host, filepath.Join(r.Name, r.Dir), state, remote.Took(end.Sub(r.StartedAt)), cores, hub.GB(r.MemPeak), hub.Short(r.Argv, 60))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%.1f\t%s\t%s\n", r.ID, r.Host, filepath.Join(r.Name, r.Dir), state, remote.Took(end.Sub(r.StartedAt)), cores, hub.GB(r.MemPeak), hub.Short(r.Shown(), 60))
 	}
 	if err := w.Flush(); err != nil {
 		return err

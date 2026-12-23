@@ -37,3 +37,10 @@ func TestParseOwn(t *testing.T) {
 		t.Fatal(got, ok)
 	}
 }
+
+func TestParseApps(t *testing.T) {
+	got := parseApps("1634802, 2218\n77, [N/A]\n1634802, 2\n\n")
+	if len(got) != 1 || got[1634802] != 2220<<20 {
+		t.Fatal(got)
+	}
+}

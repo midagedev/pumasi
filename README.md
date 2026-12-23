@@ -30,7 +30,7 @@ pumasi service install            # or `pumasi up` in a terminal
 curl -fsSk --pinnedpubkey 'sha256//...' https://10.0.0.5:7411/join.sh | PUMASI_TOKEN=... sh -s --
 ```
 
-The host checks what it needs, joins, and dials the hub from then on. It opens no port. It must reach the hub's port 7411 over the same network, a VPN or a tailnet. The toolchains are the host's own: commands get the `PATH` of the shell the line ran in.
+`--work /big/disk/pumasi` puts the checkouts on another disk. The host checks what it needs, joins, and dials the hub from then on. It opens no port. It must reach the hub's port 7411 over the same network, a VPN or a tailnet. The toolchains are the host's own: commands get the `PATH` of the shell the line ran in.
 
 **3. Your agent:**
 

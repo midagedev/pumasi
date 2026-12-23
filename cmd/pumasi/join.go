@@ -386,7 +386,7 @@ func openRuns(work string) (ids []string, end func()) {
 	h.Sample() // ends the records of those that are gone
 	for _, r := range h.State().Runs {
 		if r.EndedAt == nil {
-			ids = append(ids, r.ID+"  "+strings.Join(r.Argv, " "))
+			ids = append(ids, r.ID+"  "+strings.Join(r.Shown(), " "))
 		}
 	}
 	return ids, h.StopAll

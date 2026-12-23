@@ -22,6 +22,7 @@ import (
 
 // Client asks one host. Base is the address in front of /v1/run.
 type Client struct {
+	Sent func(int64) // told how much of a pack has gone out, as it goes
 	HTTP *http.Client
 	Base string
 }
@@ -70,7 +71,7 @@ func (c *Client) Send(ctx context.Context, s *Snapshot) (int64, error) {
 		return 0, nil
 	}
 	pr, pw := io.Pipe()
-	n := &counter{w: pw}
+	n := &counter{w: pw, tell: c.Sent}
 	// A failed pack-objects breaks the request off, so the host never takes half a pack for a whole one.
 	go func() { pw.CloseWithError(s.Pack(ctx, tips.Commits, n)) }()
 	resp, err = c.do(ctx, http.MethodPut, "/v1/run/pack?"+url.Values{"repo": {s.Repo}, "commit": {s.Commit}}.Encode(), pr)
@@ -83,13 +84,17 @@ func (c *Client) Send(ctx context.Context, s *Snapshot) (int64, error) {
 }
 
 type counter struct {
-	w io.Writer
-	n int64
+	w    io.Writer
+	n    int64
+	tell func(int64)
 }
 
 func (c *counter) Write(p []byte) (int, error) {
 	n, err := c.w.Write(p)
 	c.n += int64(n)
+	if c.tell != nil {
+		c.tell(c.n)
+	}
 	return n, err
 }
 

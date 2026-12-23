@@ -15,6 +15,7 @@ package remote
 
 import (
 	"encoding/binary"
+	"strings"
 	"time"
 )
 
@@ -31,6 +32,7 @@ type StartRequest struct {
 	Commit   string            `json:"commit"`
 	Dir      string            `json:"dir,omitempty"` // where in the tree the command runs, slash-separated
 	Argv     []string          `json:"argv"`
+	As       string            `json:"as,omitempty"`  // what to call it, when argv says little (a wrapper)
 	Env      map[string]string `json:"env,omitempty"` // added to the host's own few variables
 	// Get: paths and globs from the top of the tree, kept for GET /v1/run/{id}/files when the command ends.
 	Get []string `json:"get,omitempty"`
@@ -45,6 +47,14 @@ type StartRequest struct {
 	MemLimit int64 `json:"memLimit,omitempty"`
 	// GiveUp ends it with ExitWaited when its command has not begun by then.
 	GiveUp *time.Time `json:"giveUp,omitempty"`
+}
+
+// Shown is the command as people read it.
+func (r Run) Shown() []string {
+	if r.As != "" {
+		return strings.Fields(r.As)
+	}
+	return r.Argv
 }
 
 // ExitWaited is the exit code when --wait was over before the command began.
@@ -79,6 +89,7 @@ type Run struct {
 	Name      string     `json:"name"`
 	Dir       string     `json:"dir,omitempty"`
 	Argv      []string   `json:"argv"`
+	As        string     `json:"as,omitempty"`
 	Get       []string   `json:"get,omitempty"`
 	Key       string     `json:"key,omitempty"`
 	CPUs      float64    `json:"cpus"` // what it was placed as

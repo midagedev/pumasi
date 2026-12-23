@@ -7,7 +7,13 @@ On the host, `~/.local/share/pumasi/host.yaml`. Optional. It is read again when 
 always:
   wait_locks: [/var/lock/bench.lock]      # a flock is on it
   wait_files: ["/var/lock/*-hold"]        # it exists
+  wait_cmd: /opt/bench/who.sh             # bash; what it prints is in use, nothing = free, a failure = busy
   quiet: 60s                              # and it stays free this long after it was busy
+
+# A file that is there while commands run, for others who look. {until} is 20 minutes ahead and moves on.
+hold:
+  file: /var/lock/builds.hold
+  text: "owner=pumasi since={since} until={until}"
 
 # Things of which there are only so many: pumasi run --use gpu
 resources:
@@ -26,8 +32,13 @@ env: {MODELS: /data/models}
 profile: ~/toolchain-env.sh               # a bash file; what it exports is set
 write: [~/results]                        # more of the home that commands may write to; it must exist
 max_mem: 64G                              # ends a command that uses more, unless it said --mem
+nice: 10                                  # of every command
+max_cpus: 16                              # the most cores one command gets (Linux with systemd); cargo counts these as all there are
+min_free: 300G                            # below this much free disk: no new checkout, and old ones go, down to one
 # open_home: true                         # no home protection at all
 ```
+
+`hold`: a file of someone else's by that name is waited for, unless its `until=` is past. pumasi puts its own up, looks at `always` once more and gives way if something came up meanwhile.
 
 **A script that takes the lock itself** must not find it taken by pumasi: it would wait for the command it is in. Name such a lock under `wait_locks`, not `locks`:
 

@@ -101,11 +101,12 @@ func Runs(roots []int) (map[int]Usage, error) {
 	for pid, st := range all {
 		ps[pid] = st.process
 	}
-	out := map[int]Usage{}
+	out, card := map[int]Usage{}, unifiedMem()
 	for root, pids := range trees(ps, roots) {
 		var u Usage
 		for _, pid := range pids {
 			u.CPUUsec += all[pid].usec
+			u.Mem += card[pid]
 			if m, ok := own(pid); ok {
 				u.Mem += m
 			} else {

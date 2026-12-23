@@ -126,13 +126,26 @@ func makeOwn(ctx context.Context, own, objects string) error {
 	if _, err := os.Stat(filepath.Join(own, "HEAD")); err == nil {
 		return nil
 	}
-	if err := os.MkdirAll(own, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(own), 0o700); err != nil {
 		return err
 	}
-	if _, err := git(ctx, own, nil, nil, "init", "-q", "--bare", "."); err != nil {
+	// Made aside: two first commands of a repository may come at once.
+	tmp, err := os.MkdirTemp(filepath.Dir(own), "new-")
+	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(own, "objects", "info", "alternates"), []byte(objects+"\n"), 0o600)
+	defer os.RemoveAll(tmp)
+	if _, err := git(ctx, tmp, nil, nil, "init", "-q", "--bare", "."); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "objects", "info", "alternates"), []byte(objects+"\n"), 0o600); err != nil {
+		return err
+	}
+	err = os.Rename(tmp, own)
+	if _, e := os.Stat(filepath.Join(own, "HEAD")); e == nil {
+		return nil // whoever was first
+	}
+	return err
 }
 
 // complete refuses a tree whose snapshot would hold a stand-in for a file:

@@ -3,6 +3,7 @@
 package hub
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"math"
 	"slices"
@@ -245,7 +246,7 @@ func free(n Need, h view) *refusal {
 
 // Describe is a run in a few words: what, since when, and how long it usually takes.
 func Describe(r remote.Run) string {
-	d := fmt.Sprintf("%s (%s: %s)", r.ID, r.Name, Short(r.Argv, 40))
+	d := fmt.Sprintf("%s (%s: %s)", r.ID, r.Name, Short(r.Shown(), 40))
 	at := r.StartedAt
 	if !r.PhaseSince.IsZero() {
 		at = r.PhaseSince
@@ -283,7 +284,10 @@ func Key(argv []string) string {
 	switch prog {
 	case "sh", "bash", "zsh", "dash", "env", "nice", "time", "make", "just":
 		k := strings.Join(append([]string{prog}, argv[1:]...), " ")
-		return k[:min(len(k), 200)]
+		if len(k) > 200 { // scripts may differ only far in
+			return k[:180] + fmt.Sprintf(" %x", sha256.Sum256([]byte(k)))[:17]
+		}
+		return k
 	}
 	for i, a := range argv[1:] {
 		if strings.HasPrefix(a, "-") || strings.HasPrefix(a, "+") {

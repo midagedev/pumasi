@@ -537,7 +537,7 @@ func (h *Host) launch(id string, req StartRequest, slot int, lock *os.File, from
 		return err
 	}
 	t := &tracked{ours: true, Pid: cmd.Process.Pid, Lock: h.slot(req.Repo, slot) + ".lock", Run: Run{ID: id, Repo: req.Repo, Worktree: req.Worktree,
-		Name: req.Name, Dir: req.Dir, Argv: req.Argv, Get: req.Get, Key: req.Key, CPUs: req.CPUs, Mem: req.Mem, Slot: slot, StartedAt: time.Now(),
+		Name: req.Name, Dir: req.Dir, Argv: req.Argv, As: req.As, Get: req.Get, Key: req.Key, CPUs: req.CPUs, Mem: req.Mem, Slot: slot, StartedAt: time.Now(),
 		Needs: req.Needs, UsualSec: req.UsualSec, MemLimit: sp.MemLimit}}
 	h.live.Lock()
 	h.runs[id] = t

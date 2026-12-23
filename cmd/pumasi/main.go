@@ -29,6 +29,7 @@ working tree as it is: uncommitted changes and new files included.
       --first 'CMD'        run CMD before it in the same checkout, without --use
                            and --exclusive: build without the card, then run with it
       --priority high|low  its place in the line
+      --as "make gate"     what to call it, when a wrapper hides the command
       --wait 5m            give up after waiting this long for room
       --or-local           no room now (or no hub): run it here instead
       -d                   print the run's id and return; it goes on there

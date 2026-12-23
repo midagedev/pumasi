@@ -59,12 +59,14 @@ These are decided on the host, by the supervisors, with `flock`: a lock is gone 
 - **A resource** (`--use gpu`) is a lock file for each unit, besides the locks `host.yaml` names. A run takes all it needs or nothing, so two runs cannot wait for each other.
 - **`--exclusive`**: the run takes the machine's lock, which keeps other commands from starting, and waits until those that run have ended. Every other run first marks itself active and then looks at that lock, so one of the two always sees the other.
 - **The line**: a waiting run has a file in `queue/`, named by priority and time and locked by the run. It waits for those before it that want the same.
-- **`--first`** runs in the slot the main command will use, and holds neither. Two separate runs could not promise that the binary is still there.
+- **`--first`** runs in the slot the main command will use, and holds neither. Of two separate runs the second finds the same checkout as long as the tree did not change, unless another worktree needed it in between, which `$PUMASI_CHECKOUT` tells.
 - **Others** are asked with a shared lock, which other askers do not refuse. `quiet` covers scripts that let go of a lock for seconds between two steps.
 
 ## Memory limits
 
-`--mem` and `max_mem` are enforced. Where `systemd-run --scope` works the kernel does it, in a cgroup without swap. Everywhere the supervisor also adds up the resident memory of the command's processes twice a second and kills them over the limit. Memory a driver takes outside the processes, as a GPU's on a machine with unified memory may be, is perhaps seen by neither. That was not tried.
+`--mem` and `max_mem` are enforced. Where `systemd-run --scope` works the kernel does it, in a cgroup without swap. Everywhere the supervisor also adds up the memory of the command's processes twice a second and kills them over the limit. Files a process maps do not count: a mapped model is cache.
+
+A GPU that shares the machine's memory is a hole in this. On a DGX Spark, 2 GB of `cuMemAlloc` showed as 84 MB in the cgroup and 107 MB resident. The kernel counts it to nobody. There the supervisor adds what `nvidia-smi` says of each process. That is asked once a second, so a command that allocates very fast can pass its limit for that long. `cuMemAllocManaged` and `cuMemAllocHost` do count, and the kernel stopped both.
 
 ## Home protection
 
