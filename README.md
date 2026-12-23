@@ -50,7 +50,7 @@ pumasi service install            # or `pumasi up` in a terminal
 curl -fsSk --pinnedpubkey 'sha256//...' https://10.0.0.5:7411/join.sh | PUMASI_TOKEN=... sh -s --
 ```
 
-`--work /big/disk/pumasi` puts the checkouts on another disk. The host checks what it needs, joins, and dials the hub from then on. It opens no port. It must reach the hub's port 7411 over the same network, a VPN or a tailnet. The toolchains are the host's own: commands get the `PATH` of the shell the line ran in.
+`--work /big/disk/pumasi` puts the checkouts on another disk. The host checks what it needs, joins, and dials the hub from then on. It opens no port. It must reach the hub's port 7411 over the same network, a VPN or a tailnet. A cloud VM is a host like any other once it is on that VPN or tailnet; starting it and switching it off stays with you. The toolchains are the host's own: commands get the `PATH` of the shell the line ran in.
 
 **3. Your agent:**
 
@@ -153,7 +153,7 @@ Early. One Rust and CUDA project can send its builds, tests and GPU tests throug
 
 - **Tried on real machines**: a Mac as the hub, a 64-thread x86-64 workstation with a discrete GPU, and a 20-core Arm machine whose GPU shares its memory. Builds, tests and GPU tests ran on both, and on the workstation a build paused for benchmarks and went on.
 - **Tried in tests only**: many worktrees at work at once.
-- **Not tried**: coming back after a reboot, a Mac as a remote host, WSL.
+- **Not tried**: coming back after a reboot, a cloud VM, a Mac as a remote host, WSL.
 
 What changed, and what pumasi was before: [CHANGELOG.md](CHANGELOG.md).
 
