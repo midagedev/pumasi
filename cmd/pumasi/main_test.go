@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestLastLines(t *testing.T) {
@@ -84,4 +86,18 @@ func TestTheSkillIsTrue(t *testing.T) {
 	if !strings.HasPrefix(skill, "---\nname: pumasi\ndescription: ") {
 		t.Error("frontmatter")
 	}
+}
+
+func TestTwoSignalsAtOnceAreOne(t *testing.T) {
+	sig, told, left := make(chan os.Signal), make(chan struct{}), make(chan struct{})
+	close(told)
+	go func() { leave(sig, told, 100*time.Millisecond); close(left) }()
+	sig <- syscall.SIGTERM
+	select {
+	case <-left:
+		t.Fatal("left at the echo of the first signal")
+	case <-time.After(150 * time.Millisecond):
+	}
+	sig <- syscall.SIGTERM
+	<-left
 }

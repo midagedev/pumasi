@@ -517,6 +517,24 @@ func runHere(o runOpts) error {
 	return err
 }
 
+// twice: signals this close together are one. A wrapper passes on what the
+// whole process group got already.
+const twice = 2 * time.Second
+
+// leave returns at a second signal, once the host was told of the first.
+func leave(sig <-chan os.Signal, told <-chan struct{}, twice time.Duration) {
+	for began := time.Now(); ; {
+		<-sig
+		if time.Since(began) >= twice {
+			break
+		}
+	}
+	select {
+	case <-told:
+	case <-time.After(5 * time.Second):
+	}
+}
+
 // follow prints a run's output until it ends, brings back its files and
 // returns its exit code. The first signal stops the command, the second only
 // this side.
@@ -525,12 +543,14 @@ func follow(ctx context.Context, id string, sig <-chan os.Signal, top string, qu
 	go func() {
 		<-sig
 		fmt.Fprintln(os.Stderr, "pumasi: stopping the command (again: leave it to the host and quit)")
+		told := make(chan struct{})
 		go func() {
+			defer close(told)
 			if err := c.Stop(ctx, id); err != nil {
 				fmt.Fprintln(os.Stderr, "pumasi: the host was not told:", err)
 			}
 		}()
-		<-sig
+		leave(sig, told, twice)
 		fmt.Fprintf(os.Stderr, "pumasi: to see it again: pumasi attach %s\n", id)
 		os.Exit(130)
 	}()
