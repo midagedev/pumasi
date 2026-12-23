@@ -83,13 +83,21 @@ func (s *supervisor) holdsSomething() bool {
 			if err != nil {
 				continue
 			}
-			// Cargo's lock on its download cache would stop every cargo of this user.
-			if slices.Contains(s.KnownLocks, to) || strings.Contains(to, "/.package-cache") || strings.HasPrefix(to, "/dev/nvidia") && to != "/dev/nvidiactl" {
+			if waitedFor(to, s.KnownLocks) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// waitedFor: whether others may wait for the one who has this file open. Of
+// cargo's two locks on its cache only the download lock counts, which it
+// closes after use; .package-cache-mutate stays open for the whole build and
+// keeps nobody but a cleaning from its work.
+func waitedFor(file string, locks []string) bool {
+	return slices.Contains(locks, file) || strings.HasSuffix(file, "/.package-cache") ||
+		strings.HasPrefix(file, "/dev/nvidia") && file != "/dev/nvidiactl"
 }
 
 // knownLocks are all lock files host.yaml names.

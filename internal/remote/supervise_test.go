@@ -318,6 +318,19 @@ func TestDetachedEndsWithTheRun(t *testing.T) {
 	}
 }
 
+func TestWaitedFor(t *testing.T) {
+	for file, want := range map[string]bool{
+		"/l/gate.lock": true, "/l/other.lock": false,
+		"/root/.cargo/.package-cache": true, "/root/.cargo/.package-cache-mutate": false,
+		"/w/target/release/.cargo-lock": false,
+		"/dev/nvidia0":                  true, "/dev/nvidia-uvm": true, "/dev/nvidiactl": false,
+	} {
+		if waitedFor(file, []string{"/l/gate.lock"}) != want {
+			t.Errorf("%s: not %v", file, want)
+		}
+	}
+}
+
 func TestPausesWhileOthersHaveTheMachine(t *testing.T) {
 	r, tmp := ruled(t, 2, "pause: true\nalways: {wait_files: [$T/lease]}\nresources: {gpu: {}}")
 	dir, lease := repo(t), filepath.Join(tmp, "lease")
