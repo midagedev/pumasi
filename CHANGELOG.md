@@ -1,0 +1,25 @@
+# Changelog
+
+## Unreleased
+
+**pumasi is something else now.** Until December 2026 it was a fleet of runners for GitHub Actions, with a dashboard. Both are gone. It now runs commands of coding agents, and yours, on the machines you own. Nothing of the old configuration carries over; the old code is in the git history.
+
+### Running a command
+- `pumasi run -- <command>` runs it in the working tree as it is, on a machine with room, with its output and exit code.
+- `runs`, `logs`, `attach`, `get` and `stop` for commands that go on by themselves (`-d`).
+- `--get` brings files back, `--with` sends an ignored one, `--or-local` falls back to this machine, `--wait` gives up (exit code 75).
+- `--as` names a command that a wrapper script hides.
+- `.pumasi.yaml` keeps a repository's flags, and rules for the commands they match.
+- `pumasi skill` prints or installs the instructions for an agent.
+
+### Sharing a machine
+- Sizes are learned from earlier runs. A machine is chosen by room and by where the repository is built already.
+- The same tree goes to the same checkout; worktrees share build output.
+- `--use gpu`, `--exclusive`, `--first`, `--priority`, and `--mem` as an enforced limit, which also counts GPU memory where the GPU shares the machine's.
+- `host.yaml`: the locks, files and commands that say a machine is taken, a hold for others to see, limits on cores, memory, disk and priority.
+- `pause: true` stops running commands while others have the machine. `$PUMASI_TIMEOUT` is a `timeout` that does not count the pause.
+
+### Machines
+- `pumasi invite` prints one line that joins a Linux machine or a Mac. It dials the hub and opens no port.
+- The hub and the hosts run as services (launchd, systemd), and hosts fetch a new build from the hub.
+- Commands can write in the home only to their checkout and to toolchain caches.

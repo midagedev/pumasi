@@ -1,6 +1,6 @@
-# What a host has: `host.yaml`
+# The owner's side: `host.yaml`
 
-On the host, `~/.local/share/pumasi/host.yaml`. Optional. It is read again when it changes; commands cannot write to it. While it has a mistake the host takes nothing, and `pumasi hosts` says what is wrong.
+What a machine has, who comes before pumasi on it, and how much pumasi may take. On the host, `~/.local/share/pumasi/host.yaml`. Optional. It is read again when it changes; commands cannot write to it. While it has a mistake the host takes nothing, and `pumasi hosts` says what is wrong.
 
 ```yaml
 # Nothing starts while someone outside pumasi has the machine.
@@ -60,6 +60,7 @@ All `locks` and `wait_locks` are flock(2) locks, as util-linux `flock` takes. `l
 ## What an agent sees
 
 ```
+pumasi: paused: /var/lock/bench.lock is locked by pid 6664 (python bench.py)
 pumasi: waiting: box: gpu is in use: r-16b68a55025f (gates: bash gate.sh) for 4m10s, usually 5m40s
 pumasi: waiting: box: /var/lock/bench.lock is locked by pid 6664 (python bench.py), seen for 2m0s
 ```

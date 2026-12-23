@@ -1,5 +1,11 @@
 # Design
 
+Many agents, few machines, and people who use those machines too. Three rules follow, and most of what is below serves one of them:
+
+1. **As if it ran here.** Whatever works for a local command in a shell works for `pumasi run`: output, exit code, signals.
+2. **Warm.** State stays where it was built. A run goes to the state, not the state to the run.
+3. **Considerate.** Others who have a machine come first, pumasi's commands among themselves take turns, and whoever waits is told for whom.
+
 ## Parts
 
 One binary.
@@ -62,6 +68,15 @@ These are decided on the host, by the supervisors, with `flock`: a lock is gone 
 - **`--first`** runs in the slot the main command will use, and holds neither. Of two separate runs the second finds the same checkout as long as the tree did not change, unless another worktree needed it in between, which `$PUMASI_CHECKOUT` tells.
 - **Others** are asked with a shared lock, which other askers do not refuse. `quiet` covers scripts that let go of a lock for seconds between two steps.
 
+## Pausing
+
+With `pause: true` the supervisor looks once a second whether `always` is busy, stops the command's processes with SIGSTOP, and continues them when it has been quiet for long enough. Two things must not be stopped:
+
+- **What someone waits for.** A stopped process that holds the benchmark's own lock would block the benchmark for good. So a run with `--use` or `--exclusive` goes on, and on Linux one that has a named lock file, cargo's download lock or a GPU open. *Open* stands for *locked* here. That was wrong once: cargo keeps `.package-cache-mutate` open for the whole build, and no build paused until that file was left out.
+- **A clock.** `timeout` goes on counting. `$PUMASI_TIMEOUT` adds up the time it runs itself, and it is stopped along with the command.
+
+Seen on a workstation: a cargo build stopped for 14 minutes and again for 8, and then finished. A command with a limit of 120 s stopped for 4 minutes and ended with 0.
+
 ## Memory limits
 
 `--mem` and `max_mem` are enforced. Where `systemd-run --scope` works the kernel does it, in a cgroup without swap. Everywhere the supervisor also adds up the memory of the command's processes twice a second and kills them over the limit. Files a process maps do not count: a mapped model is cache.
@@ -98,7 +113,16 @@ A repository of 32,579 files, moving only. rsync ran with `-a --delete` and `.gi
 
 **Mac to a Linux container (4 cores) in a VM on it**, through the hub, the same workspace with a newer commit, once each: first build 43.8 s, nothing changed 0.4 s, one file edited 4.1 s, first build in another worktree with one file edited 4.8 s. The second worktree was at the same commit as the first, which is the best case: compare 17.3 s above, where 234 files differed.
 
-**Breaking it**, same setting: during a 20-second command the hub was killed with SIGKILL and started again, then the agent. The client printed all 20 lines once and ended with the command's exit code.
+**Mac to a workstation** (64 threads, shared with other work, 12 jobs at `nice` 19), a lint of another Rust workspace, once each. The other column is the rsync and ssh script the project used before:
+
+| | `pumasi run` | rsync and ssh |
+|---|---|---|
+| Nothing changed | 2 s | 4 s |
+| One file edited | 39 s | 41 s |
+
+The first run is left out: pumasi had sent the tree and built some crates before.
+
+**Breaking it**, in the container: during a 20-second command the hub was killed with SIGKILL and started again, then the agent. The client printed all 20 lines once and ended with the command's exit code.
 
 ## Not solved
 

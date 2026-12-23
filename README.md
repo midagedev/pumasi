@@ -1,14 +1,18 @@
 # pumasi
 
-**Run a command on whichever of your machines has room, in your working tree as it is.**
+**Your coding agents share the machines you own.**
 
 ```sh
 pumasi run -- cargo test
 ```
 
-Uncommitted changes and new files go along. You get the command's output as it comes, and its exit code. Nothing is committed, nothing is pushed, and no CI service is involved.
+The command runs on whichever of your machines has room, in your working tree as it is: uncommitted changes and new files go along. You get its output as it comes, and its exit code. Nothing is committed, nothing is pushed.
 
-It is made for coding agents: several of them building and testing in several worktrees fill one laptop quickly. With pumasi the agents, their logins and your editor stay on the machine you sit at, and the builds, the build output and the tests are elsewhere. An agent needs a shell and [one page of instructions](cmd/pumasi/SKILL.md).
+A cloud sandbox gives each agent a computer of its own. pumasi does the reverse. The agents, their logins and your editor stay on the machine you sit at, and the heavy commands of all of them share the workstation under the desk, the GPU box and the old laptop. Sharing is the hard part, and it is what pumasi is about:
+
+- **As if it ran here.** An agent needs a shell and [one page of instructions](cmd/pumasi/SKILL.md). Output, exit codes, pipes and Ctrl-C work as they do for a local command.
+- **Warm.** Checkouts and build output stay on the machine. The next run goes on from the last one, and a new worktree starts from what another one built.
+- **Considerate.** A command waits for room and says whom it waits for. It keeps off a machine while someone types on it, respects the locks other people's scripts take, and can pause in the middle of a build while a benchmark runs.
 
 *pumasi* (품앗이) is the Korean custom of neighbours taking turns to work each other's fields.
 
@@ -75,15 +79,24 @@ rules:                   # flags for the commands they match, so that nobody for
     need_env: [TIER]     # refused without --env TIER=...
 ```
 
-## What it does for you
+## How it shares
 
-- **Moves only what changed.** The tree travels as git objects. In a repository of 32,579 files a change to one file took 0.8 s to arrive.
-- **Keeps build output on the host.** The next run goes on from the last one. A new worktree starts from what another worktree built: 4.8 s instead of 43.8 s in the Rust workspace below.
-- **Picks the host.** By free cores and memory, by where the repository is built already, and by what the command used the last ten times. You write no sizes.
-- **Waits and says why** when no host has room.
-- **Leaves people alone.** A machine someone sits at (`--desktop`; the default on a Mac) takes nothing new while there was input in the last 15 minutes, and what runs there runs at low priority.
-- **Survives.** The command goes on when your connection, the hub or the agent process ends, and its output is picked up where it broke off.
-- **Keeps its disk in bounds.** 50 GB a host by default (`--disk`). The checkout not used for longest goes first.
+**Moving the tree**
+- Only what changed travels, as git objects. In a repository of 32,579 files a change to one file took 0.8 s to arrive.
+- The same tree always finds the same checkout, so what one command built is there for the next.
+- A host's disk stays in bounds: 50 GB by default (`--disk`). The checkout not used for longest goes first.
+
+**Choosing a machine**
+- By free cores and memory, by where the repository is built already, and by what the command used the last ten times. You write no sizes.
+- With no room anywhere it waits, and says why: `gpu is in use: r-16b6 (bash gate.sh) for 4m10s, usually 5m40s`.
+
+**Making way**
+- A machine someone sits at (`--desktop`; the default on a Mac) takes nothing new while there was input in the last 15 minutes.
+- The owner of a machine names in `host.yaml` the locks and files that mean "taken". Nothing starts meanwhile, and with `pause: true` what already runs stops and goes on afterwards.
+- `--use gpu` and `--exclusive` give one command the card, or the whole machine.
+
+**Surviving**
+- The command goes on when your connection, the hub or the agent process ends. Its output is picked up where it broke off.
 
 ## Safety
 
@@ -95,16 +108,18 @@ Whoever has an unused invite can join a machine, which then receives your workin
 
 ## Measured
 
-Rust workspace, `cargo build -j6`, from a Mac to a Linux container with 4 cores in a VM on the same Mac, 2026-12-23, once each. The time is all of `pumasi run`:
+All on 2026-12-23, once each unless it says otherwise.
 
-| | |
+| Rust workspace, `cargo build -j6`, Mac to a 4-core Linux container on it | all of `pumasi run` |
 |---|---|
 | First build | 43.8 s, 0.7 s of it moving |
 | Nothing changed | 0.4 s |
 | One file edited | 4.1 s |
 | First build in another worktree, one file edited | 4.8 s |
 
-More, with a comparison to building in place and to rsync, is in [docs/design.md](docs/design.md#measured). **Not measured: a real network between the machines.**
+Between two physical machines, a lint of another Rust workspace took 2 s with nothing changed and 39 s with one file edited. The rsync and ssh script it replaces took 4 s and 41 s. A slow link shows in the first send of a big repository, and hardly after it.
+
+More, and a comparison with building in place, is in [docs/design.md](docs/design.md#measured).
 
 ## What it does not do
 
@@ -118,8 +133,12 @@ More, with a comparison to building in place and to rsync, is in [docs/design.md
 
 ## Status
 
-Early. Tried end to end on macOS and in a Linux container. Not yet tried: a separate physical Linux host, `pumasi service install`, more than one host at work at once outside the tests.
+Early. One Rust and CUDA project can send its builds, tests and GPU tests through pumasi; its agents have yet to do so in their daily work.
 
-Until December 2026 pumasi was a runner fleet for GitHub Actions. That is in the history before this version, and gone from here.
+- **Tried on real machines**: a Mac as the hub, a 64-thread x86-64 workstation with a discrete GPU, and a 20-core Arm machine whose GPU shares its memory. Builds, tests and GPU tests ran on both, and on the workstation a build paused for benchmarks and went on.
+- **Tried in tests only**: many worktrees at work at once.
+- **Not tried**: coming back after a reboot, a Mac as a remote host, WSL.
+
+What changed, and what pumasi was before: [CHANGELOG.md](CHANGELOG.md).
 
 [MIT](LICENSE) © 2026 midagedev

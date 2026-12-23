@@ -51,6 +51,8 @@ If the connection breaks, the command goes on there; `pumasi attach` picks it up
 ## When it waits or refuses
 
 - `pumasi: waiting: <host>: <reason>`: it waits, and starts by itself. The reason names who has what is needed and for how long; a line comes at least once a minute, so a silent command is not a waiting one. `pumasi runs` shows the whole line. Let it wait, or use `--wait 2m`. Use `--or-local` only if running it on this machine is acceptable.
+- `pumasi: paused: <reason>`: someone else has the machine for now. The command is stopped and goes on by itself. Do not stop or restart it.
+- A command under `timeout` can run out during a pause. In a script use `"${PUMASI_TIMEOUT:-timeout}" -k 10 900 <command>`, which does not count it.
 - `pumasi hosts` shows the machines and why one takes nothing. `--os linux`, `--os macos` or `--host NAME` choose.
 - `not all of this working tree can be sent`: a submodule with content or git LFS. Run the command here.
 - A command that is missing on the host: tell the user what is not installed there. Do not install system software yourself.

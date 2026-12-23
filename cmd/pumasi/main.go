@@ -14,8 +14,9 @@ import (
 	"github.com/midagedev/pumasi/internal/remote"
 )
 
-const usage = `pumasi runs a command on whichever of your machines has room, in this
-working tree as it is: uncommitted changes and new files included.
+const usage = `pumasi lets your coding agents, and you, share the machines you own. It runs a
+command on whichever has room, in this working tree as it is: uncommitted
+changes and new files included.
 
   pumasi run [flags] -- <command>
                  run it, print its output, end with its exit code
