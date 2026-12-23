@@ -2,17 +2,33 @@
 
 **Your coding agents share the machines you own.**
 
+Three agents in three worktrees, each running `cargo test`. The fans are on, the editor stutters, the disk fills with three copies of the build, and every agent waits longer because of the other two. The workstation in the next room is idle.
+
 ```sh
 pumasi run -- cargo test
 ```
 
-The command runs on whichever of your machines has room, in your working tree as it is: uncommitted changes and new files go along. You get its output as it comes, and its exit code. Nothing is committed, nothing is pushed.
+Now the tests run there, in your working tree as it is, uncommitted changes and new files included. The agent sees the output as it comes and gets the exit code, as if it had run here.
 
-A cloud sandbox gives each agent a computer of its own. pumasi does the reverse. The agents, their logins and your editor stay on the machine you sit at, and the heavy commands of all of them share the workstation under the desk, the GPU box and the old laptop. Sharing is the hard part, and it is what pumasi is about:
+```
+$ pumasi run -- cargo test
+pumasi: r-4de7752fea8e on box, goes on from this worktree's last run
+...
+test result: ok. 387 passed; 0 failed
+```
 
-- **As if it ran here.** An agent needs a shell and [one page of instructions](cmd/pumasi/SKILL.md). Output, exit codes, pipes and Ctrl-C work as they do for a local command.
-- **Warm.** Checkouts and build output stay on the machine. The next run goes on from the last one, and a new worktree starts from what another one built.
-- **Considerate.** A command waits for room and says whom it waits for. It keeps off a machine while someone types on it, respects the locks other people's scripts take, and can pause in the middle of a build while a benchmark runs.
+## Does this sound familiar?
+
+| Today | With pumasi |
+|---|---|
+| **One laptop, several agents.** Builds fight for the cores and you cannot work beside them. | Agents, logins and editor stay here. The builds, the tests and their gigabytes are on the other machines. |
+| **"Push it and see what CI says."** A commit and a queue, to learn that it does not compile. | No commit, no push. A one-file change to a repository of 32,579 files took 0.8 s to arrive. |
+| **Your own rsync and ssh script.** Until two agents sync into the same directory, or the connection drops at minute 20. | Two different trees never run in one checkout at the same time. The command goes on without you, and its output is picked up where it broke off. |
+| **Every new worktree builds from zero.** | It starts from what another worktree built. With one file different: 4.8 s instead of 43.8 s. With 234 files different: 17 s instead of 22 s. |
+| **An agent's build ruined the benchmark.** Or took the GPU someone else was using. | Commands wait for the locks you name and say whom they wait for. A running build can pause until the benchmark is over. |
+| **A cloud sandbox for each agent**: another bill, usually an empty machine, and your models and data are not on it. | The machines you already own, with what is on them. |
+
+An agent needs a shell and [one page of instructions](cmd/pumasi/SKILL.md). You need not size anything: pumasi learns what a command uses.
 
 *pumasi* (품앗이) is the Korean custom of neighbours taking turns to work each other's fields.
 
@@ -82,7 +98,7 @@ rules:                   # flags for the commands they match, so that nobody for
 ## How it shares
 
 **Moving the tree**
-- Only what changed travels, as git objects. In a repository of 32,579 files a change to one file took 0.8 s to arrive.
+- Only what changed travels, as git objects.
 - The same tree always finds the same checkout, so what one command built is there for the next.
 - A host's disk stays in bounds: 50 GB by default (`--disk`). The checkout not used for longest goes first.
 
