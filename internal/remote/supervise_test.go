@@ -402,6 +402,20 @@ func TestEnvOfTheHost(t *testing.T) {
 	}
 }
 
+func TestLanguageOfTheHost(t *testing.T) {
+	env := []string{"LANG=ko_KR.UTF-8", "LC_ALL=ko_KR.UTF-8", "HOME=/h", "TOKEN=x"}
+	want := []string{"PATH=/bin", "LANG=ko_KR.UTF-8", "LC_ALL=ko_KR.UTF-8", "HOME=/h"}
+	if runtime.GOOS == "linux" {
+		want = []string{"PATH=/bin", "LANG=C.UTF-8", "HOME=/h"}
+	}
+	if got := hostEnv(env, "/bin"); !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+	if got := hostEnv(env, "/bin", map[string]string{"LANG": "de_DE.UTF-8"}); got[len(got)-1] != "LANG=de_DE.UTF-8" {
+		t.Errorf("--env does not win: %q", got)
+	}
+}
+
 func TestWrongRulesCloseTheHost(t *testing.T) {
 	for _, bad := range []string{"resource: {}", "always: {wait_locks: [rel]}", "resources: {gpu: {count: 2, locks: [/x]}}", "max_mem: lots", "always: {quiet: soon}", "nice: 20", "min_free: much"} {
 		p := filepath.Join(t.TempDir(), "host.yaml")
