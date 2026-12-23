@@ -43,7 +43,7 @@ min_free: 300G                            # below this much free disk: no new ch
 
 `hold`: a file of someone else's by that name is waited for, unless its `until=` is past. pumasi puts its own up, looks at `always` once more and gives way if something came up meanwhile.
 
-`pause` leaves alone what someone may wait for: a command with `--use` or `--exclusive`, and on Linux one that has a lock file of this `host.yaml`, cargo's download lock or a GPU open. A clock goes on in the pause: `timeout 900 cargo test` can run out in it, and stderr then has pumasi's `paused` line before it.
+`pause` leaves alone what someone may wait for: a command with `--use` or `--exclusive`, and on Linux one that has a lock file of this `host.yaml`, cargo's download lock or a GPU open. A clock goes on in the pause: `timeout 900 cargo test` can run out in it, and stderr then has pumasi's `paused` line before it. A command finds in `$PUMASI_TIMEOUT` a program that takes `[-k SECS] SECS COMMAND...` and ends like `timeout`, but does not count a pause; in a script that also runs elsewhere: `"${PUMASI_TIMEOUT:-timeout}" -k 10 900 cargo test`.
 
 **A script that takes the lock itself** must not find it taken by pumasi: it would wait for the command it is in. Name such a lock under `wait_locks`, not `locks`:
 

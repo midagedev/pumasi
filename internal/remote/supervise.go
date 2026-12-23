@@ -126,6 +126,9 @@ func Supervise(args []string) error {
 
 // Inner runs the commands a host starts itself with, and does not return from them.
 func Inner(args []string) {
+	if filepath.Base(os.Args[0]) == timeoutName {
+		os.Exit(timeoutMain(args))
+	}
 	if len(args) == 0 {
 		return
 	}

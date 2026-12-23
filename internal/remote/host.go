@@ -524,12 +524,16 @@ func (h *Host) launch(id string, req StartRequest, slot int, lock *os.File, from
 	if err != nil {
 		return err
 	}
+	timeout, err := linkTimeout(exe, dir)
+	if err != nil {
+		return err
+	}
 	argv := []string{exe, "supervise", dir}
 	if n := cmp.Or(rules.Nice, map[bool]int{true: 10}[h.Nice]); n > 0 {
 		argv = append([]string{"nice", "-n", strconv.Itoa(n)}, argv...)
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Env = hostEnv(base, h.Path, h.Env, rules.Env, profile, map[string]string{"PUMASI_RUN": id, "PUMASI_CHECKOUT": checkoutWord[from]}, req.Env)
+	cmd.Env = hostEnv(base, h.Path, h.Env, rules.Env, profile, map[string]string{"PUMASI_RUN": id, "PUMASI_CHECKOUT": checkoutWord[from], "PUMASI_TIMEOUT": timeout}, req.Env)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.ExtraFiles = []*os.File{lock} // fd 3
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
