@@ -26,7 +26,7 @@ The snapshot has no parent and always the same date, so the same tree is the sam
 
 ## Slots
 
-A host keeps up to three checkouts of a repository (`--slots`), one run in each at a time. A run takes the one its worktree used last, else the free one that differs in the fewest files, else a new one. Only files that differ are written, so what earlier runs built stays and stays valid. Untracked files that `.gitignore` does not name are removed before each run. Ignored ones (`target`, `node_modules`) stay.
+A host keeps up to three checkouts of a repository (`--slots`). The same tree of a worktree always goes to the checkout it had, beside a run that is still in it: what one command built is what the next one finds, and two commands of one tree share a build. Another state of the tree takes the free one its worktree used last, else one no other worktree used in the last ten minutes, the one that differs in the fewest files, else a new one. `$PUMASI_CHECKOUT` tells the command which it was: `tree`, `worktree`, `other` or `new`. Only files that differ are written, so what earlier runs built stays and stays valid. Untracked files that `.gitignore` does not name are removed before each run. Ignored ones (`target`, `node_modules`) stay.
 
 So worktrees share build output. cargo, for one, tells what is stale by file times and content, and gave the right output in twelve runs of two worktrees in turn. A tool that trusts ignored files blindly can see another worktree's.
 
@@ -34,7 +34,7 @@ A checkout goes when nothing used it for a month, when all of them take more tha
 
 ## A run
 
-Each run has a supervisor, a small process of its own (`internal/remote/supervise.go`). It holds the slot's lock, waits for what the command needs, runs it, and writes the exit code to a file. It needs neither the agent nor the hub: they can end, be replaced by a new build, and find the run again. Output is two files; a client reads them from an offset, so a broken connection loses nothing. After the command ends, everything left of its process group is killed.
+Each run has a supervisor, a small process of its own (`internal/remote/supervise.go`). It holds the slot's lock, waits for what the command needs, runs it, and writes the exit code to a file. It needs neither the agent nor the hub: they can end, be replaced by a new build, and find the run again. Output is two files; a client reads them from an offset, so a broken connection loses nothing. After the command ends, everything left of its session is killed, whatever process groups it made.
 
 The first Ctrl-C stops the command. SIGKILL and a lost connection do not.
 

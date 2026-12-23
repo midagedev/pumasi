@@ -34,6 +34,7 @@ type HostConfig struct {
 	// The host's own affair, not told to the hub.
 	Path     string            `json:"path,omitempty"`     // PATH for commands, from the shell the join line ran in
 	Env      map[string]string `json:"env,omitempty"`      // where that shell says toolchains are (remote.ToolVars)
+	Work     string            `json:"work,omitempty"`     // where the checkouts are ("" = with the rest)
 	Disk     int64             `json:"disk,omitempty"`     // the most the checkouts may take
 	Slots    int               `json:"slots,omitempty"`    // checkouts of one repository
 	OpenHome bool              `json:"openHome,omitempty"` // commands may write anywhere in the home

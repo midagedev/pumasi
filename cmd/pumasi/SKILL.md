@@ -21,7 +21,7 @@ Do not commit, push or copy anything first: tracked files as they are now and ne
 - **Pipes and `&&` need a shell**: `sh -c '...'`. Without one, `pumasi run -- a && b` runs `b` here.
 - **stdin is empty and there is no terminal.** Use the non-interactive form of a command.
 - **Variables do not go** unless named: `--env CI=1`, `--env API_URL`.
-- **Exit code 125** is pumasi's own failure (no hub, no host, a tree that cannot be sent); the reason is on stderr. Any other code is the command's.
+- **Exit code 125** is pumasi's own failure (no hub, no host, a tree that cannot be sent); the reason is on stderr. 75: `--wait` was over before the command began. Any other code is the command's.
 - Lines on stderr that begin with `pumasi:` are not the command's output.
 
 ## A GPU, a benchmark, much memory
@@ -29,7 +29,7 @@ Do not commit, push or copy anything first: tracked files as they are now and ne
 - `--use gpu`: the command gets the card to itself among pumasi's commands and any lock the host's owner named. `pumasi hosts` lists what a host has.
 - **Do not build while holding the card.** Build in `--first`, which runs before in the same checkout without it:
   `pumasi run --use gpu --first 'cargo build --release --bin gate' -- target/release/gate`.
-  Two separate `pumasi run` calls are not the same: the second may get another checkout, with another worktree's binary in it.
+  Two calls work too, as long as no file of the tree changed between them: the same tree goes to the same checkout. `$PUMASI_CHECKOUT` in the command is `tree` then; anything else means what is built there is of another state of the files.
 - `--exclusive`: nothing else of pumasi runs on the host meanwhile. For timing. At the end stderr says how quiet the machine was; read it before you trust the numbers.
 - `--mem 100G` for a command that needs much memory: that much is kept for it, and it is ended (137) when it uses more.
 - `--priority high` only when the user wants it before others' commands.

@@ -43,7 +43,12 @@ type StartRequest struct {
 	Needs
 	// MemLimit ends it when it uses more (0 = the host's own limit).
 	MemLimit int64 `json:"memLimit,omitempty"`
+	// GiveUp ends it with ExitWaited when its command has not begun by then.
+	GiveUp *time.Time `json:"giveUp,omitempty"`
 }
+
+// ExitWaited is the exit code when --wait was over before the command began.
+const ExitWaited = 75
 
 // Needs is what a command needs besides room.
 type Needs struct {
@@ -61,7 +66,7 @@ type Needs struct {
 type Started struct {
 	ID   string `json:"id"`
 	Slot int    `json:"slot"`
-	// From says what the slot held before: "new", "same worktree" or "another worktree".
+	// From says what the slot held before: "new", "same tree", "beside" (a run of the same tree that goes on), "same worktree" or "another worktree".
 	From       string `json:"from"`
 	CheckoutMs int64  `json:"checkoutMs"`
 }
@@ -105,6 +110,7 @@ type Run struct {
 type Slot struct {
 	N         int       `json:"n"`
 	Worktrees []string  `json:"worktrees"` // that ran in it, the last one first
+	Commit    string    `json:"commit"`
 	Busy      bool      `json:"busy"`
 	UsedAt    time.Time `json:"usedAt"`
 	Bytes     int64     `json:"bytes"` // 0 = not measured yet
@@ -124,6 +130,7 @@ type State struct {
 	DiskFree  int64              `json:"diskFree"`
 	DiskTotal int64              `json:"diskTotal"`
 	DiskCap   int64              `json:"diskCap"`
+	DiskMin   int64              `json:"diskMin,omitempty"` // below this no new checkout is made
 	// OpenHome: why commands may write anywhere in the user's home ("" = they may not).
 	OpenHome string            `json:"openHome,omitempty"`
 	MaxSlots int               `json:"maxSlots"`

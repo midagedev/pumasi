@@ -94,6 +94,7 @@ func (h *Host) Sweep(ctx context.Context) {
 	}
 	h.live.Unlock()
 
+	low := h.rules().minFree
 	slots := h.slots()
 	var total int64
 	for _, s := range slots {
@@ -112,6 +113,8 @@ func (h *Host) Sweep(ctx context.Context) {
 			why = "not used for a month"
 		case h.DiskCap > 0 && total > h.DiskCap && len(slots)-i > 1: // the last one is what someone works with
 			why = "the checkouts take more than " + strconv.FormatInt(h.DiskCap>>30, 10) + "G"
+		case free < low && len(slots)-i > 1:
+			why = "less than the min_free of the disk is free"
 		case free < min(all/10, diskLow):
 			why = "the disk is nearly full"
 		default:
@@ -148,6 +151,17 @@ func (h *Host) dropSlot(ctx context.Context, s slotEntry) bool {
 		h.Log.Warn("remove checkout", "slot", s.dir, "err", err)
 	}
 	return true
+}
+
+// Repos are the directories of the repositories this host has.
+func (h *Host) Repos() (dirs []string) {
+	bares, _ := filepath.Glob(filepath.Join(h.Root, "*", "git"))
+	for _, b := range bares {
+		if hexRE.MatchString(filepath.Base(filepath.Dir(b))) {
+			dirs = append(dirs, filepath.Dir(b))
+		}
+	}
+	return dirs
 }
 
 // dropObjects removes snapshots no checkout holds, and repositories without one.

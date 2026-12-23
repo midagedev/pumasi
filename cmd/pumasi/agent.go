@@ -43,10 +43,11 @@ func runAgent(args []string) error {
 		return fmt.Errorf("this host's membership is unreadable (`pumasi leave`, then the invite line again): %w", err)
 	}
 	exe, _ := os.Executable()
-	if err := os.MkdirAll(p.work, 0o700); err != nil {
+	work := workDir(p, hc)
+	if err := os.MkdirAll(work, 0o700); err != nil {
 		return err
 	}
-	h := &remote.Host{Root: p.work, Slots: max(1, hc.Slots), DiskCap: hc.Disk, Path: hc.Path, Env: hc.Env, Private: baseDir(),
+	h := &remote.Host{Root: work, Slots: max(1, hc.Slots), Settle: 10 * time.Minute, DiskCap: hc.Disk, Path: hc.Path, Env: hc.Env, Private: baseDir(),
 		Nice: hc.Kind == "desktop", OpenHome: hc.OpenHome, Conf: p.rules, Log: log}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

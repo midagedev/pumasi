@@ -28,7 +28,7 @@ var caches = []struct{ dir, tool string }{
 	{".cache", ""}, {".cargo", "cargo"}, {".rustup", "rustup"}, {"go", "go"},
 	{".npm", "npm"}, {".local/share/pnpm", "pnpm"}, {".local/state/pnpm", "pnpm"}, {".pnpm-store", ""}, {".yarn", "yarn"}, {".bun", "bun"}, {".deno", ""},
 	{".gradle", "java"}, {".m2", "mvn"}, {".ivy2", ""}, {".sbt", ""}, {".nuget", "dotnet"}, {".dotnet", "dotnet"},
-	{".local/share/uv", "uv"}, {".elan", "elan"}, {".swiftpm", "swift"}, {".cocoapods", "pod"}, {".gem", ""}, {".zig-cache", ""},
+	{".nv", "nvidia-smi"}, {".local/share/uv", "uv"}, {".elan", "elan"}, {".swiftpm", "swift"}, {".cocoapods", "pod"}, {".gem", ""}, {".zig-cache", ""},
 	{"Library/Caches", ""}, {"Library/pnpm", ""}, {"Library/Developer", ""}, {"Library/Logs", ""}, {"Library/org.swift.swiftpm", ""},
 }
 

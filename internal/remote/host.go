@@ -51,8 +51,13 @@ type Host struct {
 	Conf string
 	Log  *slog.Logger
 
-	mu    sync.Mutex   // choosing a slot, and what writes a bare repository's refs and worktrees
-	packs sync.RWMutex // held for writing while a repository is made or its unused objects are dropped
+	// Settle: a worktree keeps its checkout this long after a run began there,
+	// unless there is no other. What it built is still there for its next command.
+	Settle time.Duration
+
+	mu     sync.Mutex       // choosing a slot, and what writes a bare repository's refs and worktrees
+	claims map[string]claim // by slot, while it is checked out
+	packs  sync.RWMutex     // held for writing while a repository is made or its unused objects are dropped
 
 	packsMax int // maxPacks, but in tests
 
@@ -264,68 +269,163 @@ func (h *Host) makeBare(ctx context.Context, dir string) error {
 func (h *Host) start(ctx context.Context, req StartRequest) (Started, error) {
 	began := time.Now()
 	n, lock, st, from, err := h.pick(ctx, req)
+	for errors.Is(err, errSettling) { // another run of the same tree is about to start in it
+		select {
+		case <-ctx.Done():
+			return Started{}, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+		n, lock, st, from, err = h.pick(ctx, req)
+	}
 	if err != nil {
 		return Started{}, err
 	}
 	defer lock.Close() // the run's supervisor has its own hold on it
-	if err := h.checkout(ctx, req, n, st, from == "new"); err != nil {
-		return Started{}, err
+	if from != fromBeside {
+		err := h.checkout(ctx, req, n, st, from == fromNew)
+		if err == nil {
+			err = syscall.Flock(int(lock.Fd()), syscall.LOCK_SH) // others of the same tree may join
+		}
+		h.mu.Lock()
+		delete(h.claims, h.slot(req.Repo, n))
+		h.mu.Unlock()
+		if err != nil {
+			return Started{}, err
+		}
 	}
 	out := Started{ID: newRunID(), Slot: n, From: from, CheckoutMs: time.Since(began).Milliseconds()}
-	return out, h.launch(out.ID, req, n, lock)
+	return out, h.launch(out.ID, req, n, lock, from)
 }
 
-// pick locks the checkout to use: the one this worktree used last, else the
-// free one that differs from the commit in the fewest files, else a new one. A
-// worktree so inherits what another one built rather than starting from nothing.
+// What a slot held before a run (Started.From).
+const (
+	fromBeside   = "beside" // other runs of the same tree are in it now
+	fromTree     = "same tree"
+	fromWorktree = "same worktree"
+	fromOther    = "another worktree"
+	fromNew      = "new"
+)
+
+// checkoutWord is $PUMASI_CHECKOUT: whether what an earlier command of this
+// tree built is there (tree), or that of another state of it.
+var checkoutWord = map[string]string{fromBeside: "tree", fromTree: "tree", fromWorktree: "worktree", fromOther: "other", fromNew: "new"}
+
+// claim is what a slot is being made to hold.
+type claim struct{ worktree, commit string }
+
+// errSettling: the slot this run belongs in is being checked out.
+var errSettling = errors.New("its checkout is being made")
+
+// pick locks the checkout to use. The same tree of a worktree always comes to
+// the same one, also while it is in use there: what one command built is what
+// the next one finds. Otherwise it is the one this worktree used last, else
+// one no other worktree used lately, the one that differs in the fewest
+// files, so that it goes on from what another one built; else a new one.
 func (h *Host) pick(ctx context.Context, req StartRequest) (n int, lock *os.File, state slotState, from string, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	bestDiff := 0
-	var unused []int // never used, or being made right now
-	keep := func(m int, f *os.File, st slotState, why string) {
-		if lock != nil {
-			lock.Close()
-		}
-		n, lock, state, from = m, f, st, why
+	type slot struct {
+		slotState
+		n int
 	}
+	var used []slot
+	var unused []int
 	for m := 1; m <= h.Slots; m++ {
-		st, err := readJSON[slotState](h.slot(req.Repo, m) + ".json")
+		p := h.slot(req.Repo, m)
+		if c, ok := h.claims[p]; ok {
+			if c == (claim{req.Worktree, req.Commit}) {
+				return 0, nil, state, "", errSettling
+			}
+			continue
+		}
+		st, err := readJSON[slotState](p + ".json")
 		if err != nil {
 			unused = append(unused, m)
 			continue
 		}
-		f, err := tryLock(h.slot(req.Repo, m) + ".lock")
-		if err != nil {
-			continue
+		used = append(used, slot{st, m})
+	}
+	mine := func(s slot) bool { return len(s.Worktrees) > 0 && s.Worktrees[0] == req.Worktree }
+	got := func(m int, f *os.File, st slotState, why string) (int, *os.File, slotState, string, error) {
+		if h.claims == nil {
+			h.claims = map[string]claim{}
 		}
-		if len(st.Worktrees) > 0 && st.Worktrees[0] == req.Worktree {
-			keep(m, f, st, "same worktree")
-			break
-		}
-		out, err := git(ctx, h.bare(req.Repo), nil, nil, "diff-tree", "-r", "--name-only", st.Commit, req.Commit)
-		if d := strings.Count(string(out), "\n"); err == nil && (lock == nil || d < bestDiff) {
-			bestDiff = d
-			keep(m, f, st, "another worktree")
-		} else {
-			f.Close()
+		h.claims[h.slot(req.Repo, m)] = claim{req.Worktree, req.Commit}
+		return m, f, st, why, nil
+	}
+	slices.SortFunc(used, func(a, b slot) int { return b.UsedAt.Compare(a.UsedAt) })
+	for _, s := range used {
+		if mine(s) && s.Commit == req.Commit {
+			p := h.slot(req.Repo, s.n)
+			if f, err := tryLock(p + ".lock"); err == nil {
+				return got(s.n, f, s.slotState, fromTree)
+			}
+			f, err := os.OpenFile(p+".lock", os.O_RDWR, 0o600)
+			if err != nil {
+				return 0, nil, state, "", err
+			}
+			if syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) == nil {
+				s.UsedAt = time.Now()
+				_ = writeJSON(p+".json", s.slotState)
+				return s.n, f, s.slotState, fromBeside, nil
+			}
+			f.Close() // of a run started by an older build of this program
 		}
 	}
+	for _, s := range used {
+		if mine(s) {
+			if f, err := tryLock(h.slot(req.Repo, s.n) + ".lock"); err == nil {
+				return got(s.n, f, s.slotState, fromWorktree)
+			}
+		}
+	}
+	other := func(any bool) (best slot, lock *os.File) {
+		bestDiff := 0
+		for _, s := range used {
+			if !any && time.Since(s.UsedAt) < h.Settle {
+				continue
+			}
+			f, err := tryLock(h.slot(req.Repo, s.n) + ".lock")
+			if err != nil {
+				continue
+			}
+			out, err := git(ctx, h.bare(req.Repo), nil, nil, "diff-tree", "-r", "--name-only", s.Commit, req.Commit)
+			if d := strings.Count(string(out), "\n"); err == nil && (lock == nil || d < bestDiff) {
+				if lock != nil {
+					lock.Close()
+				}
+				best, bestDiff, lock = s, d, f
+			} else {
+				f.Close()
+			}
+		}
+		return best, lock
+	}
+	low := h.lowDisk()
+	if s, f := other(low); f != nil {
+		return got(s.n, f, s.slotState, fromOther)
+	}
 	for _, m := range unused {
-		if lock != nil {
+		if low {
 			break
 		}
 		if err := os.MkdirAll(filepath.Dir(h.slot(req.Repo, m)), 0o700); err != nil {
 			return 0, nil, state, "", err
 		}
 		if f, err := tryLock(h.slot(req.Repo, m) + ".lock"); err == nil {
-			keep(m, f, slotState{}, "new")
+			return got(m, f, slotState{}, fromNew)
 		}
 	}
-	if lock == nil {
-		return 0, nil, state, "", errBusy
+	if s, f := other(true); f != nil {
+		return got(s.n, f, s.slotState, fromOther)
 	}
-	return n, lock, state, from, nil
+	return 0, nil, state, "", errBusy
+}
+
+// lowDisk: no new checkout is made (Rules.MinFree).
+func (h *Host) lowDisk() bool {
+	var fs syscall.Statfs_t
+	return syscall.Statfs(h.Root, &fs) == nil && int64(fs.Bavail)*int64(fs.Bsize) < h.rules().minFree
 }
 
 // checkout makes the slot hold exactly the snapshot, plus what .gitignore
@@ -377,7 +477,7 @@ func (h *Host) checkout(ctx context.Context, req StartRequest, n int, st slotSta
 	return nil
 }
 
-func (h *Host) launch(id string, req StartRequest, slot int, lock *os.File) error {
+func (h *Host) launch(id string, req StartRequest, slot int, lock *os.File, from string) error {
 	dir := h.dir(id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -400,7 +500,7 @@ func (h *Host) launch(id string, req StartRequest, slot int, lock *os.File) erro
 		return err
 	}
 	sp := spec{ID: id, Root: h.Root, Top: top, At: filepath.Join(top, filepath.FromSlash(req.Dir)), First: req.First, Argv: req.Argv, Get: req.Get,
-		MemLimit: cmp.Or(req.MemLimit, rules.maxMem), Class: req.Class, Always: rules.Always, Uses: map[string]Resource{}}
+		MemLimit: cmp.Or(req.MemLimit, rules.maxMem), Class: req.Class, Always: rules.Always, Hold: rules.Hold, GiveUp: req.GiveUp, Uses: map[string]Resource{}}
 	if req.Exclusive {
 		sp.Exclusive = &rules.Exclusive
 	}
@@ -414,8 +514,8 @@ func (h *Host) launch(id string, req StartRequest, slot int, lock *os.File) erro
 	if !rules.OpenHome {
 		sp.Wrap = h.confine.wrap(filepath.Join(h.Root, req.Repo), top, dir, rules.Write)
 	}
-	if sp.MemLimit > 0 {
-		sp.Cap = h.capMem(sp.MemLimit)
+	if sp.MemLimit > 0 || rules.MaxCPUs > 0 {
+		sp.Cap = h.capRun(sp.MemLimit, rules.MaxCPUs)
 	}
 	if err := writeJSON(filepath.Join(dir, "spec.json"), sp); err != nil {
 		return err
@@ -425,11 +525,11 @@ func (h *Host) launch(id string, req StartRequest, slot int, lock *os.File) erro
 		return err
 	}
 	argv := []string{exe, "supervise", dir}
-	if h.Nice {
-		argv = append([]string{"nice", "-n", "10"}, argv...)
+	if n := cmp.Or(rules.Nice, map[bool]int{true: 10}[h.Nice]); n > 0 {
+		argv = append([]string{"nice", "-n", strconv.Itoa(n)}, argv...)
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Env = hostEnv(base, h.Path, h.Env, rules.Env, profile, map[string]string{"PUMASI_RUN": id}, req.Env)
+	cmd.Env = hostEnv(base, h.Path, h.Env, rules.Env, profile, map[string]string{"PUMASI_RUN": id, "PUMASI_CHECKOUT": checkoutWord[from]}, req.Env)
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.ExtraFiles = []*os.File{lock} // fd 3
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -536,6 +636,7 @@ func (h *Host) end(t *tracked) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	if h.alive(t) {
+		meter.Signal(t.Pid, syscall.SIGKILL)
 		_ = syscall.Kill(-t.Pid, syscall.SIGKILL)
 	}
 }
@@ -744,7 +845,7 @@ func (h *Host) Sample() {
 	}
 	s := State{OS: OSName(runtime.GOOS), Arch: runtime.GOARCH, CPUs: float64(runtime.NumCPU()), Mem: m.Mem, At: now,
 		OthersMem: max(0, m.Mem-m.MemAvail-runsMem), OthersCPU: h.host.OthersCPU, Pressure: m.Pressure, Closed: m.Closed,
-		DiskFree: int64(fs.Bavail) * int64(fs.Bsize), DiskTotal: int64(fs.Blocks) * int64(fs.Bsize), DiskCap: h.DiskCap,
+		DiskFree: int64(fs.Bavail) * int64(fs.Bsize), DiskTotal: int64(fs.Blocks) * int64(fs.Bsize), DiskCap: h.DiskCap, DiskMin: rules.minFree,
 		OpenHome: h.confine.why, MaxSlots: h.Slots, Hold: hold, Resources: res}
 	if rules.OpenHome {
 		s.OpenHome = "its host.yaml says open_home"
@@ -790,7 +891,7 @@ func (h *Host) State() State {
 	}
 	s.Slots = map[string][]Slot{}
 	for _, e := range h.slots() {
-		s.Slots[e.repo] = append(s.Slots[e.repo], Slot{N: e.n, Worktrees: e.Worktrees, Busy: busy[e.dir], UsedAt: e.UsedAt, Bytes: e.Bytes})
+		s.Slots[e.repo] = append(s.Slots[e.repo], Slot{N: e.n, Worktrees: e.Worktrees, Commit: e.Commit, Busy: busy[e.dir], UsedAt: e.UsedAt, Bytes: e.Bytes})
 	}
 	return s
 }

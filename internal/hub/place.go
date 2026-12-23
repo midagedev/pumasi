@@ -16,6 +16,7 @@ import (
 type Need struct {
 	Repo     string  `json:"repo"`
 	Worktree string  `json:"worktree"`
+	Commit   string  `json:"commit"`         // the snapshot
 	Key      string  `json:"key"`            // Key(argv)
 	OS       string  `json:"os,omitempty"`   // linux | macos ("" = any)
 	Host     string  `json:"host,omitempty"` // only this one
@@ -67,7 +68,10 @@ func place(n Need, hosts []view) (string, []refusal) {
 			no = append(no, *r)
 			continue
 		}
-		warm, known := 0.0, 0.0
+		joins, warm, known := 0.0, 0.0, 0.0
+		if h.joins(n) {
+			joins = 1
+		}
 		for _, s := range h.state.Slots[n.Repo] {
 			if s.Busy {
 				continue
@@ -81,12 +85,21 @@ func place(n Need, hosts []view) (string, []refusal) {
 		if h.desktop {
 			server = 0
 		}
-		rank := []float64{warm, known, server, freeCPU}
+		rank := []float64{joins, warm, known, server, freeCPU}
 		if best == "" || slices.Compare(rank, bestRank) > 0 {
 			best, bestRank = h.name, rank
 		}
 	}
 	return best, no
+}
+
+// joins: h has a checkout with this very tree of the worktree, in use or not;
+// the command goes there and needs none of its own.
+func (h view) joins(n Need) bool {
+	return n.Commit != "" && (slices.ContainsFunc(h.held, func(o Need) bool { return o.Worktree == n.Worktree && o.Commit == n.Commit }) ||
+		h.state != nil && slices.ContainsFunc(h.state.Slots[n.Repo], func(s remote.Slot) bool {
+			return s.Commit == n.Commit && len(s.Worktrees) > 0 && s.Worktrees[0] == n.Worktree
+		}))
 }
 
 func fits(n Need, h view) (freeCPU float64, r *refusal) {
@@ -113,6 +126,8 @@ func fits(n Need, h view) (freeCPU float64, r *refusal) {
 		return refuse("someone is at it")
 	case s.DiskTotal > 0 && s.DiskFree < diskMin:
 		return refuse("only %s of disk free", GB(s.DiskFree))
+	case s.DiskFree < s.DiskMin && !h.joins(n) && !slices.ContainsFunc(s.Slots[n.Repo], func(x remote.Slot) bool { return !x.Busy }):
+		return refuse("only %s of disk free, and it makes no new checkout below %s", GB(s.DiskFree), GB(s.DiskMin))
 	case s.Pressure["memory"] > pressureMem:
 		return refuse("short of memory (pressure %.0f%%)", s.Pressure["memory"])
 	case s.Pressure["io"] > pressureIO:
@@ -137,23 +152,23 @@ func fits(n Need, h view) (freeCPU float64, r *refusal) {
 	if r := free(n, h); r != nil {
 		return 0, r
 	}
-	inRepo, running := 0, 0
+	running, inUse := 0, map[string]bool{}
 	usedCPU, usedMem := 0.0, int64(0)
-	hold := func(repo string, cpus float64, mem int64) {
+	hold := func(repo, checkout string, cpus float64, mem int64) {
 		running++
 		if repo == n.Repo {
-			inRepo++
+			inUse[checkout] = true
 		}
 		usedCPU += cpus
 		usedMem += mem
 	}
 	for _, r := range s.Runs {
 		if r.EndedAt == nil {
-			hold(r.Repo, math.Max(r.CPUs, r.CPUNow), max(r.Mem, r.MemNow))
+			hold(r.Repo, fmt.Sprint(r.Slot), math.Max(r.CPUs, r.CPUNow), max(r.Mem, r.MemNow))
 		}
 	}
 	for _, o := range h.held {
-		hold(o.Repo, o.CPUs, o.Mem)
+		hold(o.Repo, o.Worktree+" "+o.Commit, o.CPUs, o.Mem)
 	}
 	freeCPU = lendCPU - usedCPU
 	freeMem := lendMem - usedMem
@@ -168,7 +183,7 @@ func fits(n Need, h view) (freeCPU float64, r *refusal) {
 	switch {
 	case mem > s.Mem:
 		return 0, &refusal{why: fmt.Sprintf("has %s of memory in all", GB(s.Mem)), never: true}
-	case inRepo >= s.MaxSlots:
+	case len(inUse) >= s.MaxSlots && !h.joins(n):
 		return 0, &refusal{why: fmt.Sprintf("all %d checkouts of this repository are in use", s.MaxSlots), room: true}
 	case mem > freeMem:
 		return 0, &refusal{why: fmt.Sprintf("needs %s of memory, %s is free", GB(mem), GB(max(0, freeMem))), room: true}

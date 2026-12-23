@@ -14,13 +14,36 @@ import (
 
 const unitName = "pumasi.service"
 
+// Root's units are the system's own: they need no login and start at boot.
+func root() bool { return os.Getuid() == 0 }
+
 func unitPath() string {
+	if root() {
+		return "/etc/systemd/system/" + unitName
+	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "systemd", "user", unitName)
 }
 
 func systemctl(args ...string) error {
+	if root() {
+		return exec.Command("systemctl", args...).Run()
+	}
 	return userSystemctl(args...).Run()
+}
+
+func unitKind() string {
+	if root() {
+		return "the systemd unit "
+	}
+	return "the systemd user unit "
+}
+
+func wantedBy() string {
+	if root() {
+		return "multi-user.target"
+	}
+	return "default.target"
 }
 
 // userSystemctl is `systemctl --user`. A shell that is not a login session
@@ -40,11 +63,14 @@ func userSystemctl(args ...string) *exec.Cmd {
 }
 
 // lingering reports whether this user's systemd units run without a login
-// session. Without it a user unit dies when the ssh session that started it
+// session: root's do. Without it a user unit dies when the ssh session that started it
 // ends, which is worse than no unit.
 func lingering() bool {
 	if systemctl("show-environment") != nil {
 		return false
+	}
+	if root() {
+		return true
 	}
 	u, err := user.Current()
 	if err != nil {
@@ -52,6 +78,16 @@ func lingering() bool {
 	}
 	out, err := exec.Command("loginctl", "show-user", u.Username, "-p", "Linger", "--value").Output()
 	return err == nil && strings.TrimSpace(string(out)) == "yes"
+}
+
+// unitEnv: a system unit has no HOME, and PUMASI_DIR must be the one it was installed with.
+func unitEnv() string {
+	home, _ := os.UserHomeDir()
+	s := "Environment=\"HOME=" + home + "\"\n"
+	if d := os.Getenv("PUMASI_DIR"); d != "" {
+		s += "Environment=\"PUMASI_DIR=" + d + "\"\n"
+	}
+	return s
 }
 
 // installService (re)starts the agent so that it stays up: as a systemd user
@@ -67,10 +103,13 @@ Description=pumasi agent (runs commands for a pumasi hub)
 ExecStart="%s" agent -join
 Restart=on-failure
 RestartSec=2
-
+# The runs are processes of this unit and go on without the agent.
+KillMode=process
+OOMPolicy=continue
+%s
 [Install]
-WantedBy=default.target
-`, strings.ReplaceAll(exe, "%", "%%"))
+WantedBy=%s
+`, strings.ReplaceAll(exe, "%", "%%"), unitEnv(), wantedBy())
 		if err := os.MkdirAll(filepath.Dir(unitPath()), 0o755); err != nil {
 			return "", "", err
 		}
@@ -79,9 +118,9 @@ WantedBy=default.target
 		}
 		_ = systemctl("daemon-reload")
 		if err := systemctl("enable", "--now", unitName); err != nil {
-			return "", "", fmt.Errorf("systemctl --user enable --now %s: %w", unitName, err)
+			return "", "", fmt.Errorf("systemctl enable --now %s: %w", unitName, err)
 		}
-		return "the systemd user unit " + unitName, "", nil
+		return unitKind() + unitName, "", nil
 	}
 	if err := startLoop(p, exe); err != nil {
 		return "", "", err
@@ -93,7 +132,7 @@ WantedBy=default.target
 
 func serviceRunning(p hostPaths) (bool, string) {
 	if _, err := os.Stat(unitPath()); err == nil {
-		return systemctl("is-active", "--quiet", unitName) == nil, "the systemd user unit " + unitName
+		return systemctl("is-active", "--quiet", unitName) == nil, unitKind() + unitName
 	}
 	return loopPid(p) != 0, loopHow
 }
@@ -133,10 +172,10 @@ Description=pumasi hub (places commands on the hosts that joined)
 ExecStart="%s" up -listen %s
 Restart=always
 RestartSec=5
-
+%s
 [Install]
-WantedBy=default.target
-`, strings.ReplaceAll(exe, "%", "%%"), listen)
+WantedBy=%s
+`, strings.ReplaceAll(exe, "%", "%%"), listen, unitEnv(), wantedBy())
 	if err := os.MkdirAll(filepath.Dir(hubUnitPath()), 0o755); err != nil {
 		return "", err
 	}
@@ -145,12 +184,12 @@ WantedBy=default.target
 	}
 	_ = systemctl("daemon-reload")
 	if err := systemctl("enable", hubUnit); err != nil {
-		return "", fmt.Errorf("systemctl --user enable %s: %w", hubUnit, err)
+		return "", fmt.Errorf("systemctl enable %s: %w", hubUnit, err)
 	}
 	if err := systemctl("restart", hubUnit); err != nil {
-		return "", fmt.Errorf("systemctl --user restart %s: %w", hubUnit, err)
+		return "", fmt.Errorf("systemctl restart %s: %w", hubUnit, err)
 	}
-	return "the systemd user unit " + hubUnit + " (log: journalctl --user -u " + hubUnit + ")", nil
+	return unitKind() + hubUnit + " (log: journalctl -u " + hubUnit + ")", nil
 }
 
 func dropHub() error {
@@ -158,7 +197,7 @@ func dropHub() error {
 		return nil
 	}
 	if err := systemctl("disable", "--now", hubUnit); err != nil {
-		return fmt.Errorf("systemctl --user disable --now %s: %w", hubUnit, err)
+		return fmt.Errorf("systemctl disable --now %s: %w", hubUnit, err)
 	}
 	_ = os.Remove(hubUnitPath())
 	return systemctl("daemon-reload")

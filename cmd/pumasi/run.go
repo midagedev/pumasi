@@ -333,7 +333,12 @@ func begin(ctx context.Context, o runOpts) (begun, error) {
 		return begun{}, err
 	}
 	t1 := time.Now()
-	o.need.Repo, o.need.Worktree, o.need.Key = s.Repo, s.Worktree, hub.Key(o.argv)
+	o.need.Repo, o.need.Worktree, o.need.Commit, o.need.Key = s.Repo, s.Worktree, s.Commit, hub.Key(o.argv)
+	var giveUp *time.Time
+	if o.waitSet {
+		at := time.Now().Add(o.wait)
+		giveUp = &at
+	}
 	if o.need.First != "" {
 		o.need.Key += " after " + hub.Key([]string{"sh", "-c", o.need.First})
 	}
@@ -352,7 +357,7 @@ again:
 	t3 := time.Now()
 	st, err := c.Start(ctx, remote.StartRequest{Repo: s.Repo, Worktree: s.Worktree, Name: filepath.Base(s.Top), Commit: s.Commit, Dir: s.Dir,
 		Argv: o.argv, Env: o.env, Get: get, Key: o.need.Key, CPUs: p.Size.CPUs, Mem: p.Size.Mem,
-		UsualSec: p.Size.Sec, Needs: o.need.Needs, MemLimit: limit(o.need)})
+		UsualSec: p.Size.Sec, Needs: o.need.Needs, MemLimit: limit(o.need), GiveUp: giveUp})
 	var no *remote.Refused
 	if errors.As(err, &no) && no.Code == http.StatusConflict { // someone was quicker
 		release()
@@ -363,7 +368,7 @@ again:
 	if err != nil {
 		return begun{}, fmt.Errorf("start on %s: %w", p.Host, err)
 	}
-	what := map[string]string{"new": "first checkout there", "same worktree": "goes on from this worktree's last run", "another worktree": "goes on from another worktree's run"}[st.From]
+	what := map[string]string{"new": "first checkout there", "same tree": "has this tree already", "beside": "beside this tree's other command", "same worktree": "goes on from this worktree's last run", "another worktree": "goes on from another worktree's run"}[st.From]
 	fmt.Fprintf(os.Stderr, "pumasi: %s on %s, %s\n", st.ID, p.Host, what)
 	if o.verbose {
 		fmt.Fprintf(os.Stderr, "pumasi: snapshot %dms, place %dms (%.1f cores, %s: %s), send %dms (%.1f KB), checkout %dms, all %dms\n",
@@ -383,6 +388,8 @@ func limit(n hub.Need) int64 {
 	}
 	return 0
 }
+
+var errNoRoom = errors.New("not started")
 
 // findPlace waits for a host. release gives the place back; the run holds its
 // own once it has started.
@@ -437,7 +444,7 @@ func findPlace(ctx context.Context, o runOpts) (hub.Placed, func(), error) {
 		case err := <-broke:
 			return fail(fmt.Errorf("the hub ended (%w)", err))
 		case <-over:
-			return fail(fmt.Errorf("no room within %s: %s", o.wait, why))
+			return fail(fmt.Errorf("%w within %s: %s", errNoRoom, o.wait, why))
 		case p := <-lines:
 			switch {
 			case p.Host != "":

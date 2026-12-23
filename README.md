@@ -19,11 +19,10 @@ You need Go 1.27 to build, and `git` on every machine.
 **1. The hub**, on the machine you work at:
 
 ```sh
-git clone https://github.com/midagedev/pumasi && cd pumasi && make
-./dist/pumasi service install     # or `./dist/pumasi up` in a terminal
+git clone https://github.com/midagedev/pumasi && cd pumasi
+make install      # to ~/.local/share/pumasi/bin, linked from ~/.local/bin
+pumasi service install            # or `pumasi up` in a terminal
 ```
-
-Put `dist/pumasi` on your `PATH` as a link, not a copy: hosts fetch their builds from beside it.
 
 **2. A host.** `pumasi invite` prints one line. Run it in a shell on the machine that should help (Linux, macOS, or WSL on Windows):
 

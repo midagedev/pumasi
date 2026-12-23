@@ -53,7 +53,7 @@ On a machine that joined:
 A repository can keep its own flags in .pumasi.yaml: os, with, get, env,
 and rules that add flags to matching commands. A host says in host.yaml what it
 has (gpu) and which locks to respect. Both: docs/hosts.md
-pumasi's own failures end with 125.
+pumasi's own failures end with 125, a --wait that was over before the command began with 75.
 `
 
 func main() {
@@ -84,6 +84,9 @@ func main() {
 			os.Exit(int(code))
 		default:
 			fmt.Fprintln(os.Stderr, "pumasi:", err)
+			if errors.Is(err, errNoRoom) {
+				os.Exit(remote.ExitWaited)
+			}
 			if cmd == "run" || cmd == "attach" {
 				os.Exit(runFailed)
 			}

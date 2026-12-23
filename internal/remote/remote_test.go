@@ -166,6 +166,41 @@ func TestSendsOnlyWhatChanged(t *testing.T) {
 	}
 }
 
+// A tree that has not changed comes to the checkout it had, also while that is in use.
+func TestTheSameTreeIsOneCheckout(t *testing.T) {
+	r, dir := newRig(t), repo(t)
+	wait := `echo built >o.bin; mkdir -p out; echo "$PUMASI_CHECKOUT" >out/first; until [ -e out/go ]; do sleep 0.05; done`
+	first := r.start(dir, "/bin/sh", "-c", wait)
+	sh(t, dir, `echo two >a`)
+	second := r.start(dir, "/bin/sh", "-c", wait) // another tree meanwhile: elsewhere
+	sh(t, dir, `echo one >a`)
+	beside, _, out := r.run(dir, `cat out/first; echo $PUMASI_CHECKOUT; touch out/go`)
+	if second.Slot == first.Slot || beside.Slot != first.Slot || beside.From != "beside" || out != "new\ntree\n" {
+		t.Errorf("first %+v, second %+v, beside %+v, out %q", first, second, beside, out)
+	}
+	r.follow(first.ID)
+	sh(t, dir, `echo two >a`)
+	r.run(dir, "touch out/go")
+	r.follow(second.ID)
+	sh(t, dir, `echo one >a`)
+	again, _, out := r.run(dir, `ls; echo $PUMASI_CHECKOUT`)
+	if again.Slot != first.Slot || again.From != "same tree" || strings.Contains(out, "o.bin") || !strings.HasSuffix(out, "tree\n") {
+		t.Errorf("first %+v, again %+v, %q", first, again, out)
+	}
+}
+
+func TestAWorktreeKeepsItsCheckoutForAWhile(t *testing.T) {
+	r, dir := newRig(t), repo(t)
+	r.host.Settle = time.Minute
+	other := filepath.Join(t.TempDir(), "wt")
+	sh(t, dir, `git worktree add -q `+other)
+	one, _, _ := r.run(dir, "true")
+	two, _, _ := r.run(other, "true")
+	if two.Slot == one.Slot || two.From != "new" {
+		t.Errorf("one %+v, two %+v", one, two)
+	}
+}
+
 func TestWorktreesShareAndDoNotCollide(t *testing.T) {
 	r, dir := newRig(t), repo(t)
 	other := filepath.Join(t.TempDir(), "wt")
@@ -182,7 +217,11 @@ func TestWorktreesShareAndDoNotCollide(t *testing.T) {
 	if a.Slot == b.Slot {
 		t.Fatalf("both in slot %d", a.Slot)
 	}
+	sh(t, dir, `echo three >a`)
 	s, _ := Take(context.Background(), dir, r.state, nil)
+	if _, err := r.c.Send(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
 	_, err := r.c.Start(context.Background(), StartRequest{Repo: s.Repo, Worktree: s.Worktree, Commit: s.Commit, Argv: []string{"true"}})
 	var no *Refused
 	if !errors.As(err, &no) || no.Code != http.StatusConflict {

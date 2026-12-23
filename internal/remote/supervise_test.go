@@ -73,15 +73,16 @@ const gpu = "resources: {gpu: {env: {CARD: \"7\"}}}"
 func TestOneAtATimeHoldsAResource(t *testing.T) {
 	r, tmp := ruled(t, 4, gpu)
 	dir, log := repo(t), filepath.Join(tmp, "log")
-	script := `[ "$CARD" = 7 ] || echo nocard >>` + log + `; echo in >>` + log + `; sleep 0.5; echo out >>` + log
+	script := `[ "$CARD" = 7 ] || echo nocard >>` + log + `; echo in >>` + log + `; until [ -e ` + tmp + `/go ]; do sleep 0.05; done; sleep 0.1; echo out >>` + log
 	var ids []string
 	for range 3 {
 		ids = append(ids, r.launch(dir, StartRequest{Needs: Needs{Use: []string{"gpu"}}}, script).ID)
 	}
 	other := r.launch(dir, StartRequest{}, "exit 0") // needs no card and does not wait
-	if code, _, _ := r.follow(other.ID); code != 0 || len(lines(t, log)) >= 6 {
-		t.Error("a command without the resource waited for it")
+	if code, _, _ := r.follow(other.ID); code != 0 { // before any of them may end
+		t.Error(code)
 	}
+	_ = os.WriteFile(filepath.Join(tmp, "go"), nil, 0o600)
 	for _, id := range ids {
 		r.follow(id)
 	}
@@ -261,6 +262,45 @@ func TestStopWhileWaitingAndAKilledHolder(t *testing.T) {
 	}
 }
 
+// `timeout` puts its command in a process group of its own, as this does.
+func TestStopReachesOtherGroups(t *testing.T) {
+	r, _ := ruled(t, 2, "")
+	const script = `exec bash -c 'set -m; sleep 300 & echo $! > pid; wait $!'`
+	for _, how := range []string{"stop", "left behind"} {
+		s := script
+		if how == "left behind" {
+			s = `bash -c 'set -m; sleep 300 & echo $! > pid'; cat pid; exit 4`
+		}
+		st := r.launch(repo(t), StartRequest{}, s)
+		run, _ := r.host.run(st.ID)
+		pid := 0
+		for end := time.Now().Add(10 * time.Second); pid == 0 && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			if b, err := os.ReadFile(filepath.Join(strings.TrimSuffix(run.Lock, ".lock"), "pid")); err == nil {
+				_, _ = fmt.Sscan(string(b), &pid)
+			}
+		}
+		if how == "stop" {
+			if err := r.c.Stop(context.Background(), st.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.follow(st.ID)
+		if pid == 0 || syscall.Kill(pid, 0) == nil {
+			t.Errorf("%s: pid %d still runs", how, pid)
+		}
+	}
+}
+
+func TestGivesUpWaiting(t *testing.T) {
+	r, tmp := ruled(t, 2, "always: {wait_files: [$T/busy]}")
+	_ = os.WriteFile(filepath.Join(tmp, "busy"), nil, 0o600)
+	at := time.Now().Add(100 * time.Millisecond)
+	st := r.launch(repo(t), StartRequest{GiveUp: &at}, "echo ran")
+	if code, out, errs := r.follow(st.ID); code != ExitWaited || out != "" || !strings.Contains(errs, "not started within") {
+		t.Errorf("%d %q %q", code, out, errs)
+	}
+}
+
 func TestEnvOfTheHost(t *testing.T) {
 	r, tmp := ruled(t, 2, "env: {DATA: /data}\nprofile: $T/profile.sh")
 	_ = os.WriteFile(filepath.Join(tmp, "profile.sh"), []byte("export FROM_PROFILE='a b'\nexport PATH=/opt/x:$PATH\necho noise\n"), 0o600)
@@ -271,7 +311,7 @@ func TestEnvOfTheHost(t *testing.T) {
 }
 
 func TestWrongRulesCloseTheHost(t *testing.T) {
-	for _, bad := range []string{"resource: {}", "always: {wait_locks: [rel]}", "resources: {gpu: {count: 2, locks: [/x]}}", "max_mem: lots", "always: {quiet: soon}"} {
+	for _, bad := range []string{"resource: {}", "always: {wait_locks: [rel]}", "resources: {gpu: {count: 2, locks: [/x]}}", "max_mem: lots", "always: {quiet: soon}", "nice: 20", "min_free: much"} {
 		p := filepath.Join(t.TempDir(), "host.yaml")
 		_ = os.WriteFile(p, []byte(bad), 0o600)
 		h := rigFor(t, &Host{Root: t.TempDir(), Slots: 1, OpenHome: true, Conf: p}).host

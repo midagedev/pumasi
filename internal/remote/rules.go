@@ -4,6 +4,7 @@ package remote
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +29,8 @@ type Rules struct {
 	Resources map[string]Resource `yaml:"resources"`
 	// Exclusive is what a command that wants the machine to itself takes besides.
 	Exclusive Locks `yaml:"exclusive"`
+	// Hold is a file that is there while commands run, for others to see.
+	Hold *Hold `yaml:"hold"`
 	// Env is set for every command. Profile is a bash file whose exports are, too.
 	Env     map[string]string `yaml:"env"`
 	Profile string            `yaml:"profile"`
@@ -37,13 +40,21 @@ type Rules struct {
 	// MaxMem ends a command that uses more, when it did not say --mem itself.
 	MaxMem string `yaml:"max_mem"`
 
-	maxMem int64
+	// Nice of every command, 0 to 19. MaxCPUs is the most cores one gets (Linux with systemd).
+	Nice    int     `yaml:"nice"`
+	MaxCPUs float64 `yaml:"max_cpus"`
+	// MinFree: with less of the disk free, checkouts are removed down to one and no new one is made.
+	MinFree string `yaml:"min_free"`
+
+	maxMem, minFree int64
 }
 
 // Waits are the signs of others at work.
 type Waits struct {
 	WaitLocks []string `yaml:"wait_locks" json:"waitLocks,omitempty"` // someone has a flock on it
 	WaitFiles []string `yaml:"wait_files" json:"waitFiles,omitempty"` // it exists (globs)
+	// WaitCmd is asked of bash; it prints what is in use, or nothing.
+	WaitCmd string `yaml:"wait_cmd" json:"waitCmd,omitempty"`
 	// Quiet: after they were busy they must have been free for this long.
 	Quiet Duration `yaml:"quiet" json:"quiet,omitempty"`
 }
@@ -87,6 +98,12 @@ func readRules(path string) (Rules, error) {
 	if r.maxMem, err = ParseBytes(r.MaxMem); err != nil {
 		return r, fmt.Errorf("max_mem: %w", err)
 	}
+	if r.minFree, err = ParseBytes(r.MinFree); err != nil {
+		return r, fmt.Errorf("min_free: %w", err)
+	}
+	if r.Nice < 0 || r.Nice > 19 || r.MaxCPUs < 0 {
+		return r, errors.New("nice is 0 to 19, and max_cpus not below 0")
+	}
 	fix := func(what string, ps []string) {
 		for i, p := range ps {
 			if q, ok := strings.CutPrefix(p, "~/"); ok {
@@ -103,6 +120,11 @@ func readRules(path string) (Rules, error) {
 	waits("exclusive", r.Exclusive.Waits)
 	fix("exclusive locks", r.Exclusive.Locks)
 	fix("write", r.Write)
+	if r.Hold != nil {
+		p := []string{r.Hold.File}
+		fix("hold file", p)
+		r.Hold.File = p[0]
+	}
 	if r.Profile != "" {
 		p := []string{r.Profile}
 		fix("profile", p)
@@ -157,16 +179,16 @@ type seen struct{ since, last time.Time }
 func (s watch) busy(w Waits) string {
 	now := time.Now()
 	var why []string
-	note := func(p, how string, is bool) {
-		x := s[p]
+	noteAs := func(key, p, how string, is bool) {
+		x := s[key]
 		switch {
 		case is && (x == nil || (now.Sub(x.last) > time.Minute && now.Sub(x.last) > time.Duration(w.Quiet))):
 			x = &seen{since: now}
-			s[p] = x
+			s[key] = x
 			fallthrough
 		case is:
 			x.last = now
-			line := p + " " + how
+			line := strings.TrimSpace(p + " " + how)
 			if d := now.Sub(x.since); d > time.Second {
 				line += ", seen for " + Took(d)
 			}
@@ -175,6 +197,7 @@ func (s watch) busy(w Waits) string {
 			why = append(why, fmt.Sprintf("%s was in use %s ago (it must be quiet for %s)", p, Took(now.Sub(x.last)), time.Duration(w.Quiet)))
 		}
 	}
+	note := func(p, how string, is bool) { noteAs(p, p, how, is) }
 	for _, p := range w.WaitLocks {
 		is, who := lockBusy(p)
 		how := "is locked"
@@ -198,7 +221,30 @@ func (s watch) busy(w Waits) string {
 			}
 		}
 	}
+	if w.WaitCmd != "" {
+		said := askCmd(w.WaitCmd)
+		is := said != ""
+		if x := s[w.WaitCmd]; !is && x != nil {
+			said = "what wait_cmd saw"
+		}
+		noteAs(w.WaitCmd, said, "", is)
+	}
 	return strings.Join(why, "; ")
+}
+
+// askCmd runs a wait_cmd. One that fails without a word is busy too: what it
+// would have said is not known.
+func askCmd(script string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", "-c", script)
+	cmd.WaitDelay = time.Second
+	out, err := cmd.CombinedOutput()
+	said := strings.Join(strings.Fields(string(out)), " ")
+	if said == "" && err != nil {
+		return "wait_cmd failed: " + err.Error()
+	}
+	return said
 }
 
 // lockBusy asks for a shared lock, which others asking do not refuse. It does

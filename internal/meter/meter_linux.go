@@ -38,17 +38,12 @@ func parseStat(s string) (st stat, ok bool) {
 	return st, true
 }
 
-// Runs measures the trees under roots. Memory is the sum of resident sets,
-// which counts what processes share once for each.
-func Runs(roots []int) (map[int]Usage, error) {
-	if len(roots) == 0 {
-		return nil, nil
-	}
+func stats() (map[int]stat, error) {
 	dirs, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil, err
 	}
-	all, ps := map[int]stat{}, map[int]process{}
+	all := map[int]stat{}
 	for _, d := range dirs {
 		pid, err := strconv.Atoi(d.Name())
 		if err != nil {
@@ -56,16 +51,66 @@ func Runs(roots []int) (map[int]Usage, error) {
 		}
 		if b, err := os.ReadFile(filepath.Join("/proc", d.Name(), "stat")); err == nil {
 			if st, ok := parseStat(string(b)); ok {
-				all[pid], ps[pid] = st, st.process
+				all[pid] = st
 			}
 		}
+	}
+	return all, nil
+}
+
+func processes() (map[int]process, error) {
+	all, err := stats()
+	ps := map[int]process{}
+	for pid, st := range all {
+		ps[pid] = st.process
+	}
+	return ps, err
+}
+
+// own is the memory of a process that is not a file's: a model it maps is
+// cache, which the kernel takes back when it is short.
+func own(pid int) (int64, bool) {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+	if err != nil {
+		return 0, false
+	}
+	return parseOwn(string(b))
+}
+
+func parseOwn(status string) (sum int64, ok bool) {
+	for _, line := range strings.Split(status, "\n") {
+		if f := strings.Fields(line); len(f) > 1 && (f[0] == "RssAnon:" || f[0] == "RssShmem:") {
+			n, _ := strconv.ParseInt(f[1], 10, 64)
+			sum, ok = sum+n<<10, true
+		}
+	}
+	return sum, ok
+}
+
+// Runs measures the trees under roots. Memory is the sum over the processes,
+// which counts what they share once for each.
+func Runs(roots []int) (map[int]Usage, error) {
+	if len(roots) == 0 {
+		return nil, nil
+	}
+	all, err := stats()
+	if err != nil {
+		return nil, err
+	}
+	ps := map[int]process{}
+	for pid, st := range all {
+		ps[pid] = st.process
 	}
 	out := map[int]Usage{}
 	for root, pids := range trees(ps, roots) {
 		var u Usage
 		for _, pid := range pids {
 			u.CPUUsec += all[pid].usec
-			u.Mem += all[pid].mem
+			if m, ok := own(pid); ok {
+				u.Mem += m
+			} else {
+				u.Mem += all[pid].mem
+			}
 		}
 		out[root] = u
 	}

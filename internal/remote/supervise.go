@@ -39,6 +39,8 @@ type spec struct {
 	Exclusive *Locks              `json:"exclusive,omitempty"`
 	Uses      map[string]Resource `json:"uses,omitempty"`
 	Always    Waits               `json:"always"`
+	GiveUp    *time.Time          `json:"giveUp,omitempty"`
+	Hold      *Hold               `json:"hold,omitempty"`
 }
 
 // phase is phase.json: where a run is now.
@@ -74,6 +76,7 @@ type supervisor struct {
 	ticket  *os.File
 	held    []*os.File
 	alone   *os.File // the machine for this run alone
+	hold    *os.File // a share of Hold
 }
 
 // Supervise is `pumasi supervise DIR`: the one process that sees a run
@@ -93,13 +96,14 @@ func Supervise(args []string) error {
 	sig := make(chan os.Signal, 4)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	go func() {
-		<-sig // the commands got it too: they are in this process's group
+		<-sig
 		close(s.stopped)
+		meter.Signal(os.Getpid(), syscall.SIGTERM) // those in groups of their own did not get it
 		for range sig {
 		}
 	}()
 	s.out.Exit = s.run()
-	meter.KillGroup() // before the locks go: something left behind may still use the card
+	meter.KillOthers() // before the locks go: something left behind may still use the card
 	s.release()
 	if len(s.Get) > 0 {
 		if err := s.pack(); err != nil {
@@ -147,20 +151,20 @@ func (s *supervisor) run() int {
 		return 125
 	}
 	if s.First != "" {
-		if !s.acquire(false) {
-			return 143
+		if c := s.acquire(false); c != 0 {
+			return c
 		}
 		s.phase(PhaseFirst, "")
 		code, _ := s.command([]string{"/bin/sh", "-c", s.First}, nil)
-		meter.KillGroup()
+		meter.KillOthers()
 		s.release()
 		if code != 0 {
 			s.say("the first command ended with %d; the main one was not started", code)
 			return code
 		}
 	}
-	if !s.acquire(true) {
-		return 143
+	if c := s.acquire(true); c != 0 {
+		return c
 	}
 	s.phase(PhaseMain, "")
 	env := map[string]string{}
@@ -178,8 +182,8 @@ func (s *supervisor) phase(p, why string) {
 }
 
 // acquire waits until the run may use the machine and, for the main command,
-// has what it asked for. false = it was stopped.
-func (s *supervisor) acquire(main bool) bool {
+// has what it asked for. Not 0: the exit code of a run that ends here.
+func (s *supervisor) acquire(main bool) int {
 	last, said := "", time.Time{}
 	for i := 0; ; i++ {
 		why, err := s.try(main)
@@ -188,7 +192,7 @@ func (s *supervisor) acquire(main bool) bool {
 		}
 		if why == "" {
 			s.dropTicket()
-			return true
+			return 0
 		}
 		if i == 0 {
 			s.takeTicket(main)
@@ -200,11 +204,23 @@ func (s *supervisor) acquire(main bool) bool {
 			s.say("waiting: %s", why)
 			last, said = what, time.Now()
 		}
+		code := 0
+		if s.GiveUp != nil && time.Now().After(*s.GiveUp) {
+			s.say("not started within --wait: %s", why)
+			code = ExitWaited
+		}
 		select {
 		case <-s.stopped:
+			code = 143
+		default:
+		}
+		if code != 0 {
 			s.release()
 			s.dropTicket()
-			return false
+			return code
+		}
+		select {
+		case <-s.stopped:
 		case <-time.After(time.Second):
 		}
 	}
@@ -265,7 +281,7 @@ func (s *supervisor) try(main bool) (why string, err error) {
 		return w, nil
 	}
 	if !main {
-		return "", nil
+		return s.takeHold()
 	}
 	if exclusive {
 		if w, err := s.take(*s.Exclusive); w != "" || err != nil {
@@ -293,7 +309,7 @@ func (s *supervisor) try(main bool) (why string, err error) {
 			return orWhy(w, name+": "+w), err
 		}
 	}
-	return "", nil
+	return s.takeHold()
 }
 
 func orWhy(is, say string) string {
@@ -329,6 +345,7 @@ func (s *supervisor) active(mine string) (ids []string) {
 }
 
 func (s *supervisor) drop() {
+	s.dropHold()
 	for _, f := range s.held {
 		f.Close()
 	}
@@ -476,7 +493,7 @@ func (s *supervisor) guardMem(pid int, ended <-chan struct{}) {
 		if u := us[pid]; u.Mem > s.MemLimit {
 			s.out.OverMem = true
 			s.say("stopped: it uses %s of memory, and its limit is %s (--mem, or max_mem of the host)", sizeText(u.Mem), sizeText(s.MemLimit))
-			meter.KillGroup()
+			meter.KillOthers()
 			return
 		}
 	}

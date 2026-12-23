@@ -1,5 +1,5 @@
 package remote
 
-// capMem: macOS has no memory limit for a group of processes. The supervisor
+// capRun: macOS has no such limits for a group of processes. Memory: The supervisor
 // looks twice a second.
-func (h *Host) capMem(int64) []string { return nil }
+func (h *Host) capRun(int64, float64) []string { return nil }

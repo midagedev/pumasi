@@ -30,3 +30,10 @@ func TestSessionsIdle(t *testing.T) {
 		t.Errorf("idle: %v", d)
 	}
 }
+
+func TestParseOwn(t *testing.T) {
+	got, ok := parseOwn("Name:\tserve\nVmRSS:\t 9000 kB\nRssAnon:\t 100 kB\nRssFile:\t 8000 kB\nRssShmem:\t 20 kB\n")
+	if !ok || got != 120<<10 {
+		t.Fatal(got, ok)
+	}
+}

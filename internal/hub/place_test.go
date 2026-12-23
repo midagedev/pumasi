@@ -23,7 +23,7 @@ func box(name string, f func(*view)) view {
 }
 
 func running(v *view, repo string, cpus float64, mem int64) {
-	v.state.Runs = append(v.state.Runs, remote.Run{Repo: repo, CPUs: cpus, Mem: mem})
+	v.state.Runs = append(v.state.Runs, remote.Run{Repo: repo, CPUs: cpus, Mem: mem, Slot: len(v.state.Runs) + 1})
 }
 
 func card(first string) func(Need) Need {
@@ -51,9 +51,19 @@ func TestPlace(t *testing.T) {
 		want  string
 		why   string // in a refusal, when want is ""
 	}{
-		"the most free cores":     {hosts: []view{box("a", func(v *view) { running(v, "x", 6, g) }), box("b", nil)}, want: "b"},
-		"where the repository is": {hosts: []view{box("a", has("other")), box("b", nil)}, want: "a"},
-		"where the worktree is":   {hosts: []view{box("a", has("other")), box("b", has("other", "w"))}, want: "b"},
+		"the most free cores":                 {hosts: []view{box("a", func(v *view) { running(v, "x", 6, g) }), box("b", nil)}, want: "b"},
+		"where the repository is":             {hosts: []view{box("a", has("other")), box("b", nil)}, want: "a"},
+		"where the worktree is":               {hosts: []view{box("a", has("other")), box("b", has("other", "w"))}, want: "b"},
+		"no new checkout on a disk kept free": {hosts: []view{box("a", func(v *view) { v.state.DiskMin = 600 * g })}, why: "no new checkout below"},
+		"an old checkout on a disk kept free": {hosts: []view{box("a", func(v *view) {
+			v.state.DiskMin = 600 * g
+			has("other")(v)
+		})}, want: "a"},
+		"beside the same tree, with every checkout in use": {need: func(n Need) Need { n.Commit = "c"; return n }, hosts: []view{box("a", func(v *view) {
+			v.state.MaxSlots = 1
+			v.state.Slots["r"] = []remote.Slot{{N: 1, Commit: "c", Worktrees: []string{"w"}, Busy: true}}
+			running(v, "r", 2, g)
+		}), box("b", has("w"))}, want: "a"},
 		"a busy checkout is no reason": {hosts: []view{box("a", func(v *view) {
 			v.state.Slots["r"] = []remote.Slot{{N: 1, Worktrees: []string{"w"}, Busy: true}}
 			running(v, "r", 2, g)

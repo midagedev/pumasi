@@ -57,6 +57,13 @@ func runningInstalled() bool {
 	return err == nil && filepath.Clean(exe) == installedBin()
 }
 
+func workDir(p hostPaths, hc join.HostConfig) string {
+	if hc.Work != "" {
+		return hc.Work
+	}
+	return p.work
+}
+
 func paths() hostPaths {
 	d := filepath.Join(baseDir(), "agent")
 	return hostPaths{dir: d, conf: filepath.Join(d, "join.json"), state: filepath.Join(d, "join.state"),
@@ -86,6 +93,7 @@ func runJoin(args []string) error {
 	memStr := fs.String("mem", "", "the most memory to lend, e.g. 6G (default: what is free)")
 	desktop := fs.Bool("desktop", false, "someone works on this machine: it is used after the servers, and takes nothing new while they are at it")
 	server := fs.Bool("server", false, "nobody works on this machine")
+	work := fs.String("work", "", "directory for the checkouts and build output, on another disk (default: with the rest of pumasi in the home)")
 	diskStr := fs.String("disk", "50G", "the most disk the checkouts and their build output may take")
 	slots := fs.Int("slots", 3, "checkouts kept of one repository, and so its commands at once")
 	openHome := fs.Bool("open-home", false, "let commands write anywhere in this user's home, not only to their checkout and tool caches")
@@ -121,6 +129,14 @@ func runJoin(args []string) error {
 	}
 	if hc.Disk, err = parseBytes(*diskStr); err != nil {
 		return fmt.Errorf("--disk: %w", err)
+	}
+	if *work != "" {
+		if hc.Work, err = filepath.Abs(*work); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(hc.Work, 0o700); err != nil {
+			return fmt.Errorf("--work: %w", err)
+		}
 	}
 	if *slots < 1 {
 		return errors.New("--slots must be at least 1")
@@ -286,7 +302,7 @@ func preflight(ctx context.Context, w io.Writer, hc join.HostConfig, token strin
 		say(true, "%s", strings.TrimSpace(string(v)))
 	}
 	home, _ := os.UserHomeDir()
-	if h := (&remote.Host{Root: paths().work, Private: baseDir(), OpenHome: hc.OpenHome, Log: slog.New(slog.DiscardHandler)}); h.Unconfined() != "" {
+	if h := (&remote.Host{Root: workDir(paths(), hc), Private: baseDir(), OpenHome: hc.OpenHome, Log: slog.New(slog.DiscardHandler)}); h.Unconfined() != "" {
 		note("commands could write anywhere in this user's home: %s", h.Unconfined())
 	} else {
 		say(true, "commands can write in this user's home only to their checkout and tool caches")
@@ -365,8 +381,8 @@ func runDoctor(args []string) error {
 }
 
 // openRuns are the runs of this host whose shell still lives.
-func openRuns(p hostPaths) (ids []string, end func()) {
-	h := &remote.Host{Root: p.work, OpenHome: true, Log: slog.New(slog.DiscardHandler)}
+func openRuns(work string) (ids []string, end func()) {
+	h := &remote.Host{Root: work, OpenHome: true, Log: slog.New(slog.DiscardHandler)}
 	h.Sample() // ends the records of those that are gone
 	for _, r := range h.State().Runs {
 		if r.EndedAt == nil {
@@ -388,7 +404,7 @@ func runLeave(args []string) error {
 	if err != nil {
 		return fmt.Errorf("this machine has not joined a hub (%s is missing)", p.conf)
 	}
-	up, end := openRuns(p)
+	up, end := openRuns(workDir(p, hc))
 	if len(up) > 0 && !*force {
 		return fmt.Errorf("%d commands are still running:\n  %s\nnothing was removed; `pumasi leave --force` stops them too", len(up), strings.Join(up, "\n  "))
 	}
@@ -400,6 +416,15 @@ func runLeave(args []string) error {
 	}
 	stopService(p, true)
 	end()
+	if hc.Work != "" { // someone may have named a directory with other things in it
+		for _, r := range (&remote.Host{Root: hc.Work, Log: slog.New(slog.DiscardHandler)}).Repos() {
+			_ = remote.RemoveTree(r)
+		}
+		for _, d := range []string{"runs", "locks", "queue"} {
+			_ = remote.RemoveTree(filepath.Join(hc.Work, d))
+		}
+		_ = os.Remove(hc.Work)
+	}
 	fmt.Printf("left: agent stopped, %s; %s\n", removeFiles(p), told)
 	return nil
 }
