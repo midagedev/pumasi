@@ -70,6 +70,13 @@ type Needs struct {
 	// Exclusive: no other run on the host meanwhile.
 	Exclusive bool `json:"exclusive,omitempty"`
 	Class     int  `json:"class"` // in the line: 0 before 1 before 2
+	// Group is the same for commands started together (--each, --shards): they spread over the hosts.
+	Group string `json:"group,omitempty"`
+}
+
+// Has is the answer to GET /v1/has?name=: which of the programs commands do not find on the host.
+type Has struct {
+	Lacks []string `json:"lacks"`
 }
 
 // Started is the answer to it.
@@ -157,6 +164,17 @@ type State struct {
 type ResourceState struct {
 	Count int    `json:"count"`
 	Busy  string `json:"busy,omitempty"` // in use outside pumasi, by whom
+}
+
+// ArchName is an architecture as Go says it, of any of the names people use ("" = none of them).
+func ArchName(s string) string {
+	switch strings.ToLower(s) {
+	case "amd64", "x86_64", "x86-64", "x64":
+		return "amd64"
+	case "arm64", "aarch64":
+		return "arm64"
+	}
+	return ""
 }
 
 // OSName is a GOOS as people say it.

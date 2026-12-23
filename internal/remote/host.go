@@ -142,6 +142,10 @@ func (h *Host) Handler() http.Handler {
 		h.open()
 		answer(w, h.State(), nil)
 	})
+	mux.HandleFunc("GET /v1/has", func(w http.ResponseWriter, r *http.Request) {
+		lacks, err := h.lacks(r.URL.Query()["name"])
+		answer(w, Has{Lacks: lacks}, err)
+	})
 	mux.HandleFunc("GET /v1/run/tips", func(w http.ResponseWriter, r *http.Request) {
 		repo := r.URL.Query().Get("repo")
 		if !hexRE.MatchString(repo) {
@@ -583,6 +587,31 @@ func (h *Host) ended(t *tracked) {
 	case h.measure <- h.slot(t.Repo, t.Slot):
 	default: // the next sweep measures it
 	}
+}
+
+// lacks is which of the programs are not on the PATH commands get here.
+func (h *Host) lacks(names []string) (out []string, err error) {
+	rules := h.rules()
+	base := hostEnv(os.Environ(), h.Path, h.Env, rules.Env)
+	profile, err := rules.profileEnv(base)
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for _, kv := range hostEnv(base, h.Path, h.Env, rules.Env, profile) {
+		if p, ok := strings.CutPrefix(kv, "PATH="); ok {
+			dirs = filepath.SplitList(p)
+		}
+	}
+	for _, name := range names {
+		if !slices.ContainsFunc(dirs, func(d string) bool {
+			i, err := os.Stat(filepath.Join(d, name))
+			return err == nil && i.Mode().IsRegular() && i.Mode()&0o111 != 0
+		}) {
+			out = append(out, name)
+		}
+	}
+	return out, nil
 }
 
 // hostEnv is the few variables a toolchain of this user needs. The rest of the

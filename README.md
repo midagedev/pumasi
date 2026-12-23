@@ -26,6 +26,7 @@ test result: ok. 387 passed; 0 failed
 | **Your own rsync and ssh script.** Until two agents sync into the same directory, or the connection drops at minute 20. | Two different trees never run in one checkout at the same time. The command goes on without you, and its output is picked up where it broke off. |
 | **Every new worktree builds from zero.** | It starts from what another worktree built. With one file different: 4.8 s instead of 43.8 s. With 234 files different: 17 s instead of 22 s. |
 | **An agent's build ruined the benchmark.** Or took the GPU someone else was using. | Commands wait for the locks you name and say whom they wait for. A running build can pause until the benchmark is over. |
+| **"Works on my Mac."** The Arm and the x86 box find out later, one ssh at a time. | `pumasi run --each arch -- cargo test`: every architecture you own, at the same time. |
 | **A cloud sandbox for each agent**: another bill, usually an empty machine, and your models and data are not on it. | The machines you already own, with what is on them. |
 
 An agent needs a shell and [one page of instructions](cmd/pumasi/SKILL.md). You need not size anything: pumasi learns what a command uses.
@@ -52,18 +53,36 @@ curl -fsSk --pinnedpubkey 'sha256//...' https://10.0.0.5:7411/join.sh | PUMASI_T
 
 `--work /big/disk/pumasi` puts the checkouts on another disk. The host checks what it needs, joins, and dials the hub from then on. It opens no port. It must reach the hub's port 7411 over the same network, a VPN or a tailnet. A cloud VM is a host like any other once it is on that VPN or tailnet; starting it and switching it off stays with you. The toolchains are the host's own: commands get the `PATH` of the shell the line ran in.
 
-**3. Your agent:**
+**3. Your agents.** They use pumasi only if they know of it. The skill tells them when and how; its first lines are always in their view, the rest is read when it is needed.
 
-```sh
-pumasi skill install              # ~/.claude/skills/pumasi/SKILL.md
-pumasi skill >>AGENTS.md          # for agents that read that instead
+| For | Run |
+|---|---|
+| Claude Code, all your projects | `pumasi skill install` |
+| Claude Code, one repository and whoever clones it | `pumasi skill install .claude/skills`, and commit it |
+| Codex, all your projects | `pumasi skill install ~/.agents/skills` |
+| Codex, one repository | `pumasi skill install .agents/skills`, and commit it |
+| An agent that reads `AGENTS.md` | `pumasi skill >>AGENTS.md` |
+
+- **Look whether it arrived**: a new session of Claude Code lists `pumasi` under `/skills`. Ask it to run the tests on another machine.
+- **Let it run without asking**, for the commands you choose, in `.claude/settings.json`: `{"permissions": {"allow": ["Bash(pumasi run -- cargo test *)"]}}`. Read [Safety](#safety) first.
+- **Agents that start other agents** often pass on only what they write into the request. One line there helps: *Run tests with `pumasi run -- <command>`.*
+- **A new version**: `make install` renews the installed skills (`pumasi skill update` does only that) and leaves alone what you edited. To remove one, delete its `pumasi` directory.
+
+**4. What must not leave this machine.** The skill for all projects is also seen in those of your employer. Say where each repository may go in `~/.local/share/pumasi/config.yaml`:
+
+```yaml
+repos:                                       # the first that matches counts; the others go anywhere
+  - match: [~/work, github.com/acme]         # a directory, or a remote; worktrees elsewhere count too
+    hosts: []                                # nowhere: `pumasi run` refuses
+  - match: [github.com/me/app]
+    hosts: [box]
 ```
 
 ## Use
 
 ```sh
 pumasi run -- pnpm test                          # wherever there is room
-pumasi run --os linux -- cargo test              # or --os macos, --host NAME
+pumasi run --os linux -- cargo test              # or --os macos, --arch arm64, --host NAME
 pumasi run --with .env -- make e2e               # also send a file .gitignore names
 pumasi run --get Cargo.lock -- cargo update      # bring files back
 pumasi run --or-local -- go test ./...           # here, when there is no room there
@@ -71,6 +90,22 @@ id=$(pumasi run -d -- cargo test --workspace)    # do not wait for it
 pumasi logs $id --tail 40; pumasi attach $id; pumasi stop $id
 pumasi runs; pumasi hosts                        # --json for programs
 ```
+
+Several machines for one command:
+
+```sh
+pumasi run --each arch -- cargo test             # once on each architecture; also --each os, --each host
+pumasi run --shards 4 -- sh -c 'pnpm exec playwright test --shard=$PUMASI_SHARD/$PUMASI_SHARDS'
+```
+
+Each line of output says whose it is, and the end sums up:
+
+```
+pumasi: [linux/amd64] on box: ok, 41s
+pumasi: [linux/arm64] on spark: exit 101, 38s
+```
+
+What `--get` names comes to `pumasi-out/`, a directory for each.
 
 Browser tests and other servers: each command has ten ports of its own, from `$PUMASI_PORT` on, so that agents who test the same application at once do not meet.
 
@@ -92,6 +127,7 @@ A repository can keep flags of its own in `.pumasi.yaml`:
 
 ```yaml
 os: linux
+tools: [node]            # programs a host must have (the command's own is looked for anyway)
 with: [.env.test]        # sent when it is there
 get: [Cargo.lock]
 env: [CI=1, API_URL]     # a value, or the value it has here
@@ -110,6 +146,8 @@ rules:                   # flags for the commands they match, so that nobody for
 
 **Choosing a machine**
 - By free cores and memory, by where the repository is built already, and by what the command used the last ten times. You write no sizes.
+- Not one that lacks the command's program, and rather not one where this very command took half as long again as elsewhere.
+- Commands of one `--shards` go to different hosts while there is room.
 - With no room anywhere it waits, and says why: `gpu is in use: r-16b6 (bash gate.sh) for 4m10s, usually 5m40s`.
 
 **Making way**
@@ -124,9 +162,9 @@ rules:                   # flags for the commands they match, so that nobody for
 
 A command runs as your user on that machine. By default it can write in that user's home only to its checkout and to toolchain caches (`sandbox-exec` on macOS, Landlock on Linux 5.19 and later). `pumasi hosts` names the hosts where that does not work, and `--open-home` turns it off.
 
-**This is protection against accidents, not against malice.** A command can still read what the user can read (`~/.ssh` too), use the network, write outside the home where the user may, and fill caches with what it likes. An agent that may use `pumasi run -- <anything>` can do on that host what it could do in a shell there. Give it the commands you would give it here, for example `Bash(pumasi run -- cargo test:*)` in Claude Code, and run nothing you do not trust.
+**This is protection against accidents, not against malice.** A command can still read what the user can read (`~/.ssh` too), use the network, write outside the home where the user may, and fill caches with what it likes. An agent that may use `pumasi run -- <anything>` can do on that host what it could do in a shell there. Give it the commands you would give it here, for example `Bash(pumasi run -- cargo test *)` in Claude Code, and run nothing you do not trust.
 
-Whoever has an unused invite can join a machine, which then receives your working trees. An invite works once, for an hour.
+Whoever has an unused invite can join a machine, which then receives your working trees. An invite works once, for an hour. Which repositories go to which hosts is in [config.yaml](#set-up). That too is against accidents: an agent that may edit the file can change it.
 
 ## Measured
 
@@ -143,7 +181,25 @@ Between two physical machines, a lint of another Rust workspace took 2 s with no
 
 More, and a comparison with building in place, is in [docs/design.md](docs/design.md#measured).
 
-## What it does not do
+## What is still missing
+
+What people with several machines want, and pumasi does not do yet:
+
+| You want | Today |
+|---|---|
+| **A host dies: go on elsewhere** | `pumasi run` waits for that host to come back. You start the command again yourself. |
+| **Start commands from a second laptop, or from an agent on a host** | Only the machine with the hub can. |
+| **Open a dev server on a host in the browser here** | Not forwarded. `ssh -L` beside it. |
+| **Wake a sleeping machine, start a cloud VM when it is needed** | You do that. |
+| **Models and data where the command goes** | Only what is in the tree travels. Put them on the hosts, and name them as a resource in [host.yaml](docs/hosts.md) so that `--use` finds the host. |
+| **The same versions everywhere** | A host is asked whether it has the program, not which version. |
+| **Look around where it failed** | Only what `--get` named comes back. |
+| **Containers** | `docker run` works, but what the container uses is not counted or limited, and it can outlive the command. |
+| **A build cache for all hosts** | Each host builds from zero once. Worktrees on one host share. |
+| **A machine far away used last** | A slow link counts for nothing in the choice. It costs once for a repository, and little for each change after it. `pumasi run -v` shows the time. |
+| **Shards of equal length** | Your test runner splits. pumasi does not know which part is slow. |
+
+And limits that are here to stay for now:
 
 - **Submodules with content, and git LFS**: refused, with exit code 125.
 - **A terminal or input**: stdin is empty.
@@ -155,7 +211,7 @@ More, and a comparison with building in place, is in [docs/design.md](docs/desig
 
 ## Status
 
-Early. One Rust and CUDA project can send its builds, tests and GPU tests through pumasi; its agents have yet to do so in their daily work.
+Early. The agents of one project run its Rust and browser tests through pumasi. Another, in Rust and CUDA, can send its builds, tests and GPU tests; its agents have yet to do so in their daily work.
 
 - **Tried on real machines**: a Mac as the hub, a 64-thread x86-64 workstation with a discrete GPU, and a 20-core Arm machine whose GPU shares its memory. Builds, tests and GPU tests ran on both, and on the workstation a build paused for benchmarks and went on.
 - **Tried in tests only**: many worktrees at work at once.

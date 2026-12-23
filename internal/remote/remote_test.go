@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -150,6 +151,37 @@ func TestTwoFirstSnapshotsAtOnce(t *testing.T) {
 		if err := <-errs; err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+func TestOneTreeIsSentOnce(t *testing.T) {
+	r, dir := newRig(t), repo(t)
+	s, err := Take(context.Background(), dir, r.state, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := *r.c
+	c.Locks = t.TempDir()
+	var sent, turns atomic.Int32
+	c.Turn = func() { turns.Add(1) }
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Go(func() {
+			n, err := c.Send(context.Background(), s)
+			if err != nil {
+				t.Error(err)
+			}
+			if n > 0 {
+				sent.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if sent.Load() != 1 {
+		t.Errorf("sent %d times", sent.Load())
+	}
+	if left, _ := os.ReadDir(c.Locks); len(left) != 0 {
+		t.Errorf("%v are left", left)
 	}
 }
 

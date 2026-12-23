@@ -14,9 +14,11 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -25,6 +27,10 @@ type Client struct {
 	Sent func(int64) // told how much of a pack has gone out, as it goes
 	HTTP *http.Client
 	Base string
+	// Locks is a directory of this host's: commands that send the same thing at
+	// once take turns by files in it ("" = they do not). Turn is told when one has to wait.
+	Locks string
+	Turn  func()
 }
 
 // ErrLost: the host has no exit code for the run.
@@ -57,24 +63,34 @@ func (r *Refused) Error() string { return r.Why }
 
 // Send brings the snapshot to the host and returns how many bytes that took.
 func (c *Client) Send(ctx context.Context, s *Snapshot) (int64, error) {
-	resp, err := c.do(ctx, http.MethodGet, "/v1/run/tips?repo="+s.Repo, nil)
-	if err != nil {
+	tips, err := c.tips(ctx, s.Repo)
+	if err != nil || slices.Contains(tips, s.Commit) {
 		return 0, err
 	}
-	var tips Tips
-	err = json.NewDecoder(resp.Body).Decode(&tips)
-	resp.Body.Close()
-	if err != nil {
-		return 0, err
-	}
-	if slices.Contains(tips.Commits, s.Commit) {
-		return 0, nil
+	if c.Locks != "" {
+		// Several commands of one tree start together: one sends it, the others
+		// find it there. While the host knows nothing of the repository that goes
+		// for all its worktrees, since what they have in common is most of it.
+		key := s.Commit
+		if len(tips) == 0 {
+			key = s.Repo
+		}
+		unlock, waited, err := lockSend(ctx, filepath.Join(c.Locks, key), c.Turn)
+		if err != nil {
+			return 0, err
+		}
+		defer unlock()
+		if waited {
+			if tips, err = c.tips(ctx, s.Repo); err != nil || slices.Contains(tips, s.Commit) {
+				return 0, err
+			}
+		}
 	}
 	pr, pw := io.Pipe()
 	n := &counter{w: pw, tell: c.Sent}
 	// A failed pack-objects breaks the request off, so the host never takes half a pack for a whole one.
-	go func() { pw.CloseWithError(s.Pack(ctx, tips.Commits, n)) }()
-	resp, err = c.do(ctx, http.MethodPut, "/v1/run/pack?"+url.Values{"repo": {s.Repo}, "commit": {s.Commit}}.Encode(), pr)
+	go func() { pw.CloseWithError(s.Pack(ctx, tips, n)) }()
+	resp, err := c.do(ctx, http.MethodPut, "/v1/run/pack?"+url.Values{"repo": {s.Repo}, "commit": {s.Commit}}.Encode(), pr)
 	pr.Close()
 	if err != nil {
 		return 0, err
@@ -255,6 +271,49 @@ func (c *Client) follow(ctx context.Context, id string, stdout, stderr io.Writer
 		*at += m
 		if err != nil {
 			return 0, false, err
+		}
+	}
+}
+
+// tips is the snapshots of a repository the host has.
+func (c *Client) tips(ctx context.Context, repo string) ([]string, error) {
+	resp, err := c.do(ctx, http.MethodGet, "/v1/run/tips?repo="+repo, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var t Tips
+	err = json.NewDecoder(resp.Body).Decode(&t)
+	return t.Commits, err
+}
+
+// lockSend takes the lock file p, which goes with this process at the latest.
+func lockSend(ctx context.Context, p string, turn func()) (unlock func(), waited bool, err error) {
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return nil, false, err
+	}
+	for {
+		f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return nil, false, err
+		}
+		if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+			// Whoever had it removed the file: only the one that is there now counts.
+			a, err1 := f.Stat()
+			b, err2 := os.Stat(p)
+			if err1 == nil && err2 == nil && os.SameFile(a, b) {
+				return func() { _ = os.Remove(p); f.Close() }, waited, nil
+			}
+		}
+		f.Close()
+		if !waited && turn != nil {
+			turn()
+		}
+		waited = true
+		select {
+		case <-ctx.Done():
+			return nil, true, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
 		}
 	}
 }

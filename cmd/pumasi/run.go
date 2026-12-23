@@ -92,7 +92,9 @@ func (e envFlag) Set(s string) error {
 type repoFile struct {
 	Rules []repoRule `yaml:"rules"`
 	OS    string     `yaml:"os"`
-	With  []string   `yaml:"with"` // sent when they are there
+	Arch  string     `yaml:"arch"`
+	Tools []string   `yaml:"tools"` // programs every command needs
+	With  []string   `yaml:"with"`  // sent when they are there
 	Get   []string   `yaml:"get"`
 	Env   []string   `yaml:"env"` // NAME (when it is set) or NAME=VALUE
 }
@@ -103,6 +105,8 @@ type repoRule struct {
 	Use       []string `yaml:"use"`
 	Exclusive bool     `yaml:"exclusive"`
 	OS        string   `yaml:"os"`
+	Arch      string   `yaml:"arch"`
+	Tools     []string `yaml:"tools"`
 	Host      string   `yaml:"host"`
 	Mem       string   `yaml:"mem"`
 	Env       []string `yaml:"env"`
@@ -150,6 +154,10 @@ func (f repoFile) apply(o *runOpts) error {
 		if o.need.OS == "" {
 			o.need.OS = r.OS
 		}
+		if o.need.Arch == "" {
+			o.need.Arch = r.Arch
+		}
+		o.need.Tools = append(o.need.Tools, r.Tools...)
 		if o.need.Mem == 0 {
 			var err error
 			if o.need.Mem, err = parseBytes(r.Mem); err != nil {
@@ -168,6 +176,28 @@ func (f repoFile) apply(o *runOpts) error {
 	o.repoWith, o.repoGet = append(o.repoWith, f.With...), append(o.repoGet, f.Get...)
 	if o.need.OS == "" && o.need.Host == "" {
 		o.need.OS = f.OS
+	}
+	if o.need.Arch == "" && o.need.Host == "" {
+		o.need.Arch = f.Arch
+	}
+	if a := o.need.Arch; a != "" {
+		if o.need.Arch = remote.ArchName(a); o.need.Arch == "" {
+			return fmt.Errorf("arch %s: amd64 (x86_64) or arm64 (aarch64)", a)
+		}
+	}
+	o.need.Tools = append(o.need.Tools, f.Tools...)
+	// The program itself, unless its place or its PATH is made by the command.
+	if p := o.argv[0]; !strings.Contains(p, "/") && o.need.First == "" {
+		if _, own := o.env["PATH"]; !own {
+			o.need.Tools = append(o.need.Tools, p)
+		}
+	}
+	slices.Sort(o.need.Tools)
+	o.need.Tools = slices.Compact(o.need.Tools)
+	for _, t := range o.need.Tools {
+		if t == "" || strings.Contains(t, "/") {
+			return fmt.Errorf("tool %q: the name of a program", t)
+		}
 	}
 	o.need.MemAsked = o.need.Mem > 0
 	return nil
@@ -201,7 +231,10 @@ type runOpts struct {
 	detach            bool
 	verbose           bool
 	argv              []string
-	repoWith, repoGet []string // of .pumasi.yaml, from the top of the tree
+	each              string // host, os or arch: once on each
+	shards            int
+	repoWith, repoGet []string  // of .pumasi.yaml, from the top of the tree
+	say               io.Writer // for pumasi's own lines
 }
 
 // named is the command as rules match it and times are learned of it.
@@ -214,9 +247,14 @@ func (o runOpts) named() []string {
 
 func runRun(args []string) error {
 	fs := flag.NewFlagSet("pumasi run", flag.ContinueOnError)
-	o := runOpts{env: envFlag{}}
+	o := runOpts{env: envFlag{}, say: os.Stderr}
 	fs.StringVar(&o.need.Host, "host", "", "only on this host")
 	fs.StringVar(&o.need.OS, "os", "", "only on linux or macos")
+	fs.StringVar(&o.need.Arch, "arch", "", "only on amd64 (x86_64) or arm64 (aarch64)")
+	tools := listFlag{}
+	fs.Var(&tools, "tool", "a program the host must have (repeatable; the command's own is looked for anyway)")
+	fs.StringVar(&o.each, "each", "", "run it once on each host, os or arch, all at the same time")
+	fs.IntVar(&o.shards, "shards", 0, "run it this many times at once, over the hosts with room; each finds its number in $PUMASI_SHARD, from 1, and how many in $PUMASI_SHARDS")
 	fs.Float64Var(&o.need.CPUs, "cpus", 0, "cores to keep for it (default: as learned)")
 	mem := fs.String("mem", "", "memory to keep for it, e.g. 6G, and to end it at when it uses more (default: as learned, no end)")
 	use := listFlag{}
@@ -247,7 +285,10 @@ func runRun(args []string) error {
 	if o.need.OS != "" && o.need.OS != "linux" && o.need.OS != "macos" {
 		return fmt.Errorf("--os %s: linux or macos", o.need.OS)
 	}
-	o.need.Use = use
+	o.need.Use, o.need.Tools = use, tools
+	if err := o.checkMany(); err != nil {
+		return err
+	}
 	if o.need.Class = slices.Index([]string{"high", "normal", "low"}, *priority); o.need.Class < 0 {
 		return fmt.Errorf("--priority %s: high, normal or low", *priority)
 	}
@@ -270,7 +311,19 @@ func runRun(args []string) error {
 		case <-started:
 		}
 	}()
-	r, err := begin(ctx, o)
+	t, err := prepare(ctx, &o)
+	if err == nil && (o.each != "" || o.shards > 0) {
+		close(started)
+		<-watching
+		if ctx.Err() != nil {
+			return exitCode(130)
+		}
+		return runMany(ctx, cancel, o, t, sig)
+	}
+	var r begun
+	if err == nil {
+		r, err = begin(ctx, o, t)
+	}
 	close(started)
 	<-watching
 	switch {
@@ -292,29 +345,47 @@ func runRun(args []string) error {
 var errRunHere = errors.New("run it here")
 
 type begun struct {
-	id  string
-	top string // where its files go ("" = none are wanted)
+	id, host string
+	top      string // where its files go ("" = none are wanted)
 }
 
-// begin takes the tree, finds a place, sends the tree there and starts the command.
-func begin(ctx context.Context, o runOpts) (begun, error) {
+// taken is the working tree, ready to be sent.
+type taken struct {
+	*remote.Snapshot
+	get    []string // from the top of the tree
+	took   time.Duration
+	giveUp *time.Time
+}
+
+// prepare puts the repository's and the user's rules into o and takes the tree.
+func prepare(ctx context.Context, o *runOpts) (taken, error) {
 	wd, err := os.Getwd()
 	if err != nil {
-		return begun{}, err
+		return taken{}, err
 	}
 	top, prefix, err := remote.Top(ctx, wd)
 	if err != nil {
-		return begun{}, err
+		return taken{}, err
 	}
 	rf, err := readRepoFile(top)
 	if err != nil {
-		return begun{}, err
+		return taken{}, err
 	}
-	if err := rf.apply(&o); err != nil {
-		return begun{}, err
+	if err := rf.apply(o); err != nil {
+		return taken{}, err
 	}
 	if o.orLocal && (len(o.need.Use) > 0 || o.need.Exclusive) {
-		return begun{}, errors.New("--or-local does not go with --use or --exclusive: nothing here holds them")
+		return taken{}, errors.New("--or-local does not go with --use or --exclusive: nothing here holds them")
+	}
+	if o.need.Hosts, err = mayGo(ctx, top); err != nil {
+		if errors.Is(err, errStays) && o.orLocal {
+			fmt.Fprintf(o.say, "pumasi: running it here: %v\n", err)
+			return taken{}, errRunHere
+		}
+		if errors.Is(err, errStays) {
+			err = fmt.Errorf("%w; run the command here, without pumasi", err)
+		}
+		return taken{}, err
 	}
 	var with, get []string
 	for _, p := range o.with {
@@ -331,28 +402,34 @@ func begin(ctx context.Context, o runOpts) (begun, error) {
 	get = append(get, o.repoGet...)
 	for _, p := range get {
 		if !filepath.IsLocal(p) {
-			return begun{}, fmt.Errorf("--get %s: not inside the working tree", p)
+			return taken{}, fmt.Errorf("--get %s: not inside the working tree", p)
 		}
 	}
 	t0 := time.Now()
 	state := filepath.Join(baseDir(), "client")
 	if err := os.MkdirAll(state, 0o700); err != nil {
-		return begun{}, err
+		return taken{}, err
 	}
 	s, err := remote.Take(ctx, wd, state, with)
 	if err != nil {
-		return begun{}, err
+		return taken{}, err
 	}
-	t1 := time.Now()
 	o.need.Repo, o.need.Worktree, o.need.Commit, o.need.Key = s.Repo, s.Worktree, s.Commit, hub.Key(o.named())
-	var giveUp *time.Time
+	o.need.Cmd = hub.Exact(s.Dir, o.need.First, o.argv)
+	t := taken{Snapshot: s, get: get, took: time.Since(t0)}
 	if o.waitSet {
 		at := time.Now().Add(o.wait)
-		giveUp = &at
+		t.giveUp = &at
 	}
 	if o.need.First != "" {
 		o.need.Key += " after " + hub.Key([]string{"sh", "-c", o.need.First})
 	}
+	return t, nil
+}
+
+// begin finds a place, sends the tree there and starts the command.
+func begin(ctx context.Context, o runOpts, s taken) (begun, error) {
+	t1 := time.Now()
 again:
 	p, release, err := findPlace(ctx, o)
 	if err != nil {
@@ -361,25 +438,29 @@ again:
 	defer release()
 	t2 := time.Now()
 	c := &remote.Client{HTTP: hubClient(), Base: "http://hub/on/" + url.PathEscape(p.Host)}
+	c.Locks = filepath.Join(baseDir(), "client", "sending", p.Host)
+	c.Turn = func() {
+		fmt.Fprintf(o.say, "pumasi: another command is sending this tree to %s; waiting for it\n", p.Host)
+	}
 	told := time.Now()
 	c.Sent = func(n int64) {
 		if time.Since(told) > 5*time.Second {
 			told = time.Now()
-			fmt.Fprintf(os.Stderr, "pumasi: sending the tree to %s: %.0f MB so far (after this only what changes)\n", p.Host, float64(n)/1e6)
+			fmt.Fprintf(o.say, "pumasi: sending the tree to %s: %.0f MB so far (after this only what changes)\n", p.Host, float64(n)/1e6)
 		}
 	}
-	n, err := c.Send(ctx, s)
+	n, err := c.Send(ctx, s.Snapshot)
 	if err != nil {
 		return begun{}, fmt.Errorf("send the tree to %s: %w", p.Host, err)
 	}
 	t3 := time.Now()
 	st, err := c.Start(ctx, remote.StartRequest{Repo: s.Repo, Worktree: s.Worktree, Name: filepath.Base(s.Top), Commit: s.Commit, Dir: s.Dir,
-		Argv: o.argv, As: o.as, Env: o.env, Get: get, Key: o.need.Key, CPUs: p.Size.CPUs, Mem: p.Size.Mem,
-		UsualSec: p.Size.Sec, Needs: o.need.Needs, MemLimit: limit(o.need), GiveUp: giveUp})
+		Argv: o.argv, As: o.as, Env: o.env, Get: s.get, Key: o.need.Key, CPUs: p.Size.CPUs, Mem: p.Size.Mem,
+		UsualSec: p.Size.Sec, Needs: o.need.Needs, MemLimit: limit(o.need), GiveUp: s.giveUp})
 	var no *remote.Refused
 	if errors.As(err, &no) && no.Code == http.StatusConflict { // someone was quicker
 		release()
-		fmt.Fprintf(os.Stderr, "pumasi: %s: %v; looking again\n", p.Host, err)
+		fmt.Fprintf(o.say, "pumasi: %s: %v; looking again\n", p.Host, err)
 		time.Sleep(time.Second)
 		goto again
 	}
@@ -387,14 +468,14 @@ again:
 		return begun{}, fmt.Errorf("start on %s: %w", p.Host, err)
 	}
 	what := map[string]string{"new": "first checkout there", "same tree": "has this tree already", "beside": "beside this tree's other command", "same worktree": "goes on from this worktree's last run", "another worktree": "goes on from another worktree's run"}[st.From]
-	fmt.Fprintf(os.Stderr, "pumasi: %s on %s, %s\n", st.ID, p.Host, what)
+	fmt.Fprintf(o.say, "pumasi: %s on %s, %s\n", st.ID, p.Host, what)
 	if o.verbose {
-		fmt.Fprintf(os.Stderr, "pumasi: snapshot %dms, place %dms (%.1f cores, %s: %s), send %dms (%.1f KB), checkout %dms, all %dms\n",
-			t1.Sub(t0).Milliseconds(), t2.Sub(t1).Milliseconds(), p.Size.CPUs, hub.GB(p.Size.Mem), p.Size.From,
-			t3.Sub(t2).Milliseconds(), float64(n)/1024, st.CheckoutMs, time.Since(t0).Milliseconds())
+		fmt.Fprintf(o.say, "pumasi: snapshot %dms, place %dms (%.1f cores, %s: %s), send %dms (%.1f KB), checkout %dms, all %dms\n",
+			s.took.Milliseconds(), t2.Sub(t1).Milliseconds(), p.Size.CPUs, hub.GB(p.Size.Mem), p.Size.From,
+			t3.Sub(t2).Milliseconds(), float64(n)/1024, st.CheckoutMs, (s.took + time.Since(t1)).Milliseconds())
 	}
-	b := begun{id: st.ID}
-	if len(get) > 0 {
+	b := begun{id: st.ID, host: p.Host}
+	if len(s.get) > 0 {
 		b.top = s.Top
 	}
 	return b, nil
@@ -416,7 +497,7 @@ func findPlace(ctx context.Context, o runOpts) (hub.Placed, func(), error) {
 	fail := func(err error) (hub.Placed, func(), error) {
 		release()
 		if o.orLocal {
-			fmt.Fprintf(os.Stderr, "pumasi: running it here: %v\n", err)
+			fmt.Fprintf(o.say, "pumasi: running it here: %v\n", err)
 			err = errRunHere
 		}
 		return hub.Placed{}, nil, err
@@ -474,7 +555,7 @@ func findPlace(ctx context.Context, o runOpts) (hub.Placed, func(), error) {
 			if o.orLocal && !o.waitSet {
 				return fail(errors.New("no room: " + why))
 			}
-			fmt.Fprintln(os.Stderr, "pumasi: waiting:", why)
+			fmt.Fprintln(o.say, "pumasi: waiting:", why)
 		}
 	}
 }
@@ -568,7 +649,7 @@ func follow(ctx context.Context, id string, sig <-chan os.Signal, top string, qu
 		sayHowQuiet(id)
 	}
 	if top != "" {
-		if err := bring(ctx, c, id, top); err != nil {
+		if err := bring(ctx, c, id, top, os.Stderr); err != nil {
 			fmt.Fprintf(os.Stderr, "pumasi: the files were not brought back: %v (pumasi get %s tries again)\n", err, id)
 			if code == 0 {
 				return exitCode(runFailed)
@@ -599,18 +680,18 @@ func sayHowQuiet(id string) {
 	}
 }
 
-func bring(ctx context.Context, c *remote.Client, id, top string) error {
+func bring(ctx context.Context, c *remote.Client, id, top string, say io.Writer) error {
 	names, err := c.Files(ctx, id, top)
 	if err != nil {
 		return err
 	}
 	switch n := len(names); {
 	case n == 0:
-		fmt.Fprintln(os.Stderr, "pumasi: nothing to bring back: no file matched --get")
+		fmt.Fprintln(say, "pumasi: nothing to bring back: no file matched --get")
 	case n <= 5:
-		fmt.Fprintf(os.Stderr, "pumasi: brought back %s\n", strings.Join(names, ", "))
+		fmt.Fprintf(say, "pumasi: brought back %s\n", strings.Join(names, ", "))
 	default:
-		fmt.Fprintf(os.Stderr, "pumasi: brought back %d files\n", n)
+		fmt.Fprintf(say, "pumasi: brought back %d files\n", n)
 	}
 	return nil
 }

@@ -24,6 +24,19 @@ Do not commit, push or copy anything first: tracked files as they are now and ne
 - **Exit code 125** is pumasi's own failure (no hub, no host, a tree that cannot be sent); the reason is on stderr. 75: `--wait` was over before the command began. Any other code is the command's.
 - Lines on stderr that begin with `pumasi:` are not the command's output.
 
+## Several machines at once
+
+```sh
+pumasi run --each arch -- cargo test        # once on every architecture (or --each os, --each host)
+pumasi run --shards 4 -- sh -c 'cargo nextest run --partition count:$PUMASI_SHARD/$PUMASI_SHARDS'
+```
+
+- Use `--each` when a change may behave differently on another system: `cfg`, `unsafe`, SIMD, paths, line ends.
+- Use `--shards` when a suite takes minutes and its runner can split it. In single quotes, as above. With few hosts several shards share one: more shards than hosts gain little for a suite that uses every core.
+- Lines begin with `[name]`; the last lines on stderr say how each ended. The exit code is the first that is not 0.
+- `--get` files come to `pumasi-out/<name>/`, which is emptied at each start and is not part of the tree.
+- An `--each` waits for a host that is taken or away. Bound it with `--wait 10m`; such a one ends with 75 and is **not tested**: say so.
+
 ## A GPU, a benchmark, much memory
 
 - `--use gpu`: the command gets the card to itself among pumasi's commands and any lock the host's owner named. `pumasi hosts` lists what a host has.
@@ -81,9 +94,10 @@ If the connection breaks, the command goes on there; `pumasi attach` picks it up
 - `pumasi: waiting: <host>: <reason>`: it waits, and starts by itself. The reason names who has what is needed and for how long; a line comes at least once a minute, so a silent command is not a waiting one. `pumasi runs` shows the whole line. Let it wait, or use `--wait 2m`. Use `--or-local` only if running it on this machine is acceptable.
 - `pumasi: paused: <reason>`: someone else has the machine for now. The command is stopped and goes on by itself. Do not stop or restart it.
 - A command under `timeout` can run out during a pause. In a script use `"${PUMASI_TIMEOUT:-timeout}" -k 10 900 <command>`, which does not count it.
-- `pumasi hosts` shows the machines and why one takes nothing. `--os linux`, `--os macos` or `--host NAME` choose.
+- `pumasi hosts` shows the machines and why one takes nothing. `--os linux`, `--os macos`, `--arch arm64` or `--host NAME` choose.
+- `this repository stays on this machine`: the user does not want this code elsewhere. Run the command here. Do not change `config.yaml`, copy the code to another directory, or remove its remote.
 - `not all of this working tree can be sent`: a submodule with content or git LFS. Run the command here.
-- A command that is missing on the host: tell the user what is not installed there. Do not install system software yourself.
+- `has no <program>`: that host is passed over. When no host has it, tell the user what is not installed where. Do not install system software yourself. For a program inside `sh -c`, say it: `--tool node`.
 - `Operation not permitted` or `Read-only file system` outside the checkout: commands may write only to the checkout, tool caches and temporary directories.
 
 Commands run as the user's own account on that machine. Treat `pumasi run -- <command>` with the same care, and the same need for permission, as running `<command>` here.

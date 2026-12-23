@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -188,7 +187,7 @@ func runGet(args []string) error {
 			return err
 		}
 	}
-	return bring(context.Background(), anyRun(), id, *into)
+	return bring(context.Background(), anyRun(), id, *into, os.Stderr)
 }
 
 func runStop(args []string) error {
@@ -197,6 +196,13 @@ func runStop(args []string) error {
 		return err
 	}
 	return anyRun().Stop(context.Background(), id)
+}
+
+func system(s *remote.State) string {
+	if s.OS == "" {
+		return "?"
+	}
+	return s.OS + "/" + s.Arch
 }
 
 func runHosts(args []string) error {
@@ -243,7 +249,7 @@ func runHosts(args []string) error {
 		for _, r := range s.Runs {
 			free -= r.MemNow
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%g\t%s of %s\t%s\t%d, %s\t%d\t%s\n", h.Name, h.Kind, cmp.Or(s.OS, "?"), s.CPUs, hub.GB(free), hub.GB(s.Mem), hub.GB(s.DiskFree),
+		fmt.Fprintf(w, "%s\t%s\t%s\t%g\t%s of %s\t%s\t%d, %s\t%d\t%s\n", h.Name, h.Kind, system(s), s.CPUs, hub.GB(free), hub.GB(s.Mem), hub.GB(s.DiskFree),
 			slots, hub.GB(bytes), running, cmp.Or(h.Why, "yes"))
 		if h.Note != "" {
 			notes = append(notes, h.Name+" "+h.Note)
@@ -262,33 +268,5 @@ func runHosts(args []string) error {
 	for _, n := range notes {
 		fmt.Println("note:", n)
 	}
-	return nil
-}
-
-//go:embed SKILL.md
-var skill string
-
-// runSkill prints the skill, or puts it where Claude Code finds it.
-func runSkill(args []string) error {
-	if len(args) == 0 {
-		fmt.Print(skill)
-		return nil
-	}
-	if args[0] != "install" || len(args) > 2 {
-		return errors.New("usage: pumasi skill [install [DIR]]")
-	}
-	home, _ := os.UserHomeDir()
-	dir := filepath.Join(home, ".claude", "skills")
-	if len(args) == 2 {
-		dir = args[1]
-	}
-	p := filepath.Join(dir, "pumasi", "SKILL.md")
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(p, []byte(skill), 0o644); err != nil {
-		return err
-	}
-	fmt.Println("wrote", p)
 	return nil
 }

@@ -12,8 +12,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -72,7 +74,8 @@ type Hub struct {
 	mu      sync.Mutex
 	hosts   map[string]*host // by member id
 	waiting []*waiter
-	sizes   map[string][]learned // by repo, then Key
+	sizes   map[string][]learned            // by repo, then Key
+	times   map[string]map[string][]float64 // seconds the newest runs took, by repo and Need.Cmd, then host
 	kick    chan struct{}
 }
 
@@ -88,6 +91,7 @@ type host struct {
 	client *http.Client
 	state  *remote.State
 	held   map[*waiter]Need
+	lacks  map[string]bool
 	asking sync.Mutex
 }
 
@@ -110,10 +114,15 @@ func New(dir, dist string, log *slog.Logger) (*Hub, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	h := &Hub{dir: dir, log: log, join: join.NewServer(dir, dist, log), hosts: map[string]*host{}, sizes: map[string][]learned{}, kick: make(chan struct{}, 1)}
+	h := &Hub{dir: dir, log: log, join: join.NewServer(dir, dist, log), hosts: map[string]*host{}, sizes: map[string][]learned{}, times: map[string]map[string][]float64{}, kick: make(chan struct{}, 1)}
 	if b, err := os.ReadFile(h.sizesPath()); err == nil {
 		if err := json.Unmarshal(b, &h.sizes); err != nil {
 			log.Warn("the learned sizes are unreadable; starting without", "err", err)
+		}
+	}
+	if b, err := os.ReadFile(h.timesPath()); err == nil {
+		if err := json.Unmarshal(b, &h.times); err != nil {
+			log.Warn("the learned times are unreadable; starting without", "err", err)
 		}
 	}
 	h.join.Changed = func() { h.sync(); h.wake() }
@@ -122,6 +131,7 @@ func New(dir, dist string, log *slog.Logger) (*Hub, error) {
 }
 
 func (h *Hub) sizesPath() string { return filepath.Join(h.dir, "sizes.json") }
+func (h *Hub) timesPath() string { return filepath.Join(h.dir, "times.json") }
 
 // Listen opens the port the hosts dial.
 func (h *Hub) Listen(addr string) (string, error) {
@@ -183,7 +193,7 @@ func (h *Hub) sync() {
 		}
 		p := h.join.Peer(m.ID)
 		tr := &http.Transport{DialContext: p.Dial, DisableKeepAlives: true}
-		h.hosts[m.ID] = &host{m: m, peer: p, held: map[*waiter]Need{}, client: &http.Client{Transport: tr, Timeout: 20 * time.Second},
+		h.hosts[m.ID] = &host{m: m, peer: p, held: map[*waiter]Need{}, lacks: map[string]bool{}, client: &http.Client{Transport: tr, Timeout: 20 * time.Second},
 			proxy: &httputil.ReverseProxy{Transport: tr, FlushInterval: -1, ErrorLog: slog.NewLogLogger(h.log.Handler(), slog.LevelDebug),
 				Rewrite: func(r *httputil.ProxyRequest) { r.Out.URL.Scheme, r.Out.URL.Host = "http", "host" },
 				ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
@@ -235,7 +245,10 @@ func (h *Hub) read(ctx context.Context, x *host) {
 	x.state = &s
 	news := false
 	for _, r := range s.Runs {
-		news = h.learn(r) || news
+		if h.learn(r) {
+			h.time(x.m.Name, r)
+			news = true
+		}
 	}
 	if news {
 		h.saveSizes()
@@ -267,6 +280,43 @@ func (h *Hub) learn(r remote.Run) bool {
 	return true
 }
 
+const (
+	timesKept  = 5    // of a command on a host
+	timesAlike = 2    // from this many on they say something
+	timesMost  = 2000 // commands
+)
+
+// time notes how long a run took on its host. Callers hold mu.
+func (h *Hub) time(host string, r remote.Run) {
+	if r.MainSec < 5 || r.Exit == nil || *r.Exit != 0 { // too short to tell, or it broke off
+		return
+	}
+	k := sizeKey(r.Repo, Exact(r.Dir, r.First, r.Argv))
+	if h.times[k] == nil {
+		for old := range h.times {
+			if len(h.times) < timesMost {
+				break
+			}
+			delete(h.times, old)
+		}
+		h.times[k] = map[string][]float64{}
+	}
+	l := append(h.times[k][host], r.MainSec)
+	h.times[k][host] = l[max(0, len(l)-timesKept):]
+}
+
+// secs is how long n took on each host that ran it often enough, half the times. Callers hold mu.
+func (h *Hub) secs(n Need) map[string]float64 {
+	out := map[string]float64{}
+	for host, l := range h.times[sizeKey(n.Repo, n.Cmd)] {
+		if len(l) >= timesAlike {
+			l = slices.Sorted(slices.Values(l))
+			out[host] = l[len(l)/2]
+		}
+	}
+	return out
+}
+
 // seen is when the newest run learned under k ended, as far as hosts still know.
 func (h *Hub) seen(k string) time.Time {
 	var at time.Time
@@ -287,14 +337,15 @@ func (h *Hub) seen(k string) time.Time {
 func newer(than time.Time, r remote.Run) bool { return r.EndedAt.After(than) }
 
 func (h *Hub) saveSizes() {
-	b, _ := json.Marshal(h.sizes)
-	tmp := h.sizesPath() + ".tmp"
-	err := os.WriteFile(tmp, b, 0o600)
-	if err == nil {
-		err = os.Rename(tmp, h.sizesPath())
-	}
-	if err != nil {
-		h.log.Warn("save sizes", "err", err)
+	for p, v := range map[string]any{h.sizesPath(): h.sizes, h.timesPath(): h.times} {
+		b, _ := json.Marshal(v)
+		err := os.WriteFile(p+".tmp", b, 0o600)
+		if err == nil {
+			err = os.Rename(p+".tmp", p)
+		}
+		if err != nil {
+			h.log.Warn("save what was learned", "err", err)
+		}
 	}
 }
 
@@ -327,7 +378,7 @@ func (h *Hub) views() []view {
 	var vs []view
 	for _, x := range h.hosts {
 		ln := x.peer.Link()
-		v := view{name: x.m.Name, desktop: x.m.Kind == "desktop", maxCPUs: x.m.CPUs, maxMem: x.m.Mem, connected: ln.Connected, why: ln.Why, state: x.state}
+		v := view{name: x.m.Name, desktop: x.m.Kind == "desktop", maxCPUs: x.m.CPUs, maxMem: x.m.Mem, connected: ln.Connected, why: ln.Why, state: x.state, lacks: maps.Clone(x.lacks)}
 		if v.state != nil && ln.Connected && time.Since(v.state.At) > 5*time.Minute {
 			v.connected, v.why = false, "it has not answered for minutes"
 		}
@@ -381,7 +432,7 @@ func (h *Hub) evaluate() {
 				}
 			}
 		}
-		w.why = reasons(slices.DeleteFunc(slices.Clone(no), func(r refusal) bool { return r.never }))
+		w.why = reasons(slices.DeleteFunc(slices.Clone(no), func(r refusal) bool { return r.never && !r.tell }))
 		w.tell(Placed{Wait: w.why})
 		left = append(left, w)
 	}
@@ -522,13 +573,50 @@ func (h *Hub) where(ctx context.Context, id string) (*host, error) {
 	return nil, fmt.Errorf("no host knows %s (finished runs are kept for a week)", id)
 }
 
+// findTools asks every host whether it has the programs. One that does not
+// answer is taken to have them: the command then says so itself.
+func (h *Hub) findTools(ctx context.Context, names []string) {
+	if len(names) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	q := url.Values{"name": names}.Encode()
+	var wg sync.WaitGroup
+	for _, x := range h.list() {
+		if !x.peer.Link().Connected {
+			continue
+		}
+		wg.Go(func() {
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://host/v1/has?"+q, nil)
+			var a remote.Has
+			if resp, err := x.client.Do(req); err == nil {
+				if resp.StatusCode == http.StatusOK {
+					_ = json.NewDecoder(resp.Body).Decode(&a)
+				}
+				resp.Body.Close()
+			}
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			for _, n := range names {
+				if x.lacks[n] = slices.Contains(a.Lacks, n); !x.lacks[n] {
+					delete(x.lacks, n)
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
 func (h *Hub) place(w http.ResponseWriter, r *http.Request) {
 	var n Need
 	if err := json.NewDecoder(r.Body).Decode(&n); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	h.findTools(r.Context(), n.Tools)
 	h.mu.Lock()
+	n.secs = h.secs(n)
 	est := h.estimate(n)
 	n.CPUs, n.Mem = est.CPUs, est.Mem
 	if n.MemAsked && n.CPUs == 0 {
