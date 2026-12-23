@@ -10,6 +10,7 @@
 - `--get` brings files back, `--with` sends an ignored one, `--or-local` falls back to this machine, `--wait` gives up (exit code 75).
 - `--as` names a command that a wrapper script hides.
 - `.pumasi.yaml` keeps a repository's flags, and rules for the commands they match.
+- `$PUMASI_PORT` and the nine ports after it belong to one command alone, so that several agents can test their servers on one machine.
 - `pumasi skill` prints or installs the instructions for an agent.
 
 ### Sharing a machine
@@ -20,6 +21,7 @@
 - `pause: true` stops running commands while others have the machine. `$PUMASI_TIMEOUT` is a `timeout` that does not count the pause.
 
 ### Machines
+- A service that presses against a memory limit of its own no longer closes the whole machine.
 - `pumasi invite` prints one line that joins a Linux machine or a Mac. It dials the hub and opens no port.
 - The hub and the hosts run as services (launchd, systemd), and hosts fetch a new build from the hub.
 - Commands can write in the home only to their checkout and to toolchain caches.

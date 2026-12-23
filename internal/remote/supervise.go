@@ -79,7 +79,8 @@ type supervisor struct {
 	held    []*os.File
 	alone   *os.File // the machine for this run alone
 	hold    *os.File // a share of Hold
-	now     string   // the phase
+	ports   *os.File
+	now     string // the phase
 }
 
 // Supervise is `pumasi supervise DIR`: the one process that sees a run
@@ -156,6 +157,15 @@ func (s *supervisor) run() int {
 	if err := os.Chdir(s.At); err != nil {
 		s.say("%v", err)
 		return 125
+	}
+	if os.Getenv("PUMASI_PORT") == "" { // --env and host.yaml may name one
+		port, f, err := takePorts(filepath.Join(s.Root, "locks"))
+		if err != nil {
+			s.say("no $PUMASI_PORT: %v", err)
+		} else {
+			s.ports = f // until this process ends
+			os.Setenv("PUMASI_PORT", strconv.Itoa(port))
+		}
 	}
 	if s.First != "" {
 		if c := s.acquire(false); c != 0 {

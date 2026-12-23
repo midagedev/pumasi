@@ -42,6 +42,8 @@ A checkout goes when nothing used it for a month, when all of them take more tha
 
 Each run has a supervisor, a small process of its own (`internal/remote/supervise.go`). It holds the slot's lock, waits for what the command needs, runs it, and writes the exit code to a file. It needs neither the agent nor the hub: they can end, be replaced by a new build, and find the run again. Output is two files; a client reads them from an offset, so a broken connection loses nothing. After the command ends, everything left of its session is killed, whatever process groups it made. On Linux that includes what it detached with `setsid`: the supervisor adopts it.
 
+**Ports.** Commands on a host share its network. Two worktrees of one project start their test servers at the same port, and the second fails, or worse, tests the first one's application. So the supervisor takes ten ports for each run (from 21000 up, a lock file for each ten), after trying that nothing else on the machine has them, and names the first in `$PUMASI_PORT`. A network namespace for each run would need no change in the project, but takes privileges, does not exist on macOS, and cuts the command off from the host's own services.
+
 The first Ctrl-C stops the command. SIGKILL and a lost connection do not.
 
 `--get` paths are packed before the slot is given up, whatever the exit code, and unpacked without ever leaving the working tree.
@@ -50,7 +52,7 @@ The first Ctrl-C stops the command. SIGKILL and a lost connection do not.
 
 `internal/hub/place.go` is a pure function of the hosts' last state (read every two seconds) and the places given out and not yet used.
 
-A host is out while it is not connected, of another OS, has someone at it, is short of disk or memory (kernel pressure), has no free slot, or has less free than the command needs. *Free* is the machine less what everything else on it uses and a small reserve, less for each run the larger of its expected and its present use.
+A host is out while it is not connected, of another OS, has someone at it, is short of disk or memory (kernel pressure, while less than a quarter is available: the kernel also counts a service that only fills its own cgroup), has no free slot, or has less free than the command needs. *Free* is the machine less what everything else on it uses and a small reserve, less for each run the larger of its expected and its present use.
 
 Among the others: one where this worktree ran, then one that has the repository, then a server before a desktop, then the most free cores.
 
