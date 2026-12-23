@@ -34,6 +34,8 @@ changes and new files included.
                            and --exclusive: build without the card, then run with it
       --priority high|low  its place in the line
       --as "make gate"     what to call it, when a wrapper hides the command
+      --failover 2m        its host is gone this long: start it again on another
+      --forward 5173       this port here leads to the command's $PUMASI_PORT
       --wait 5m            give up after waiting this long for room
       --or-local           no room now (or no hub): run it here instead
       -d                   print the run's id and return; it goes on there
@@ -42,6 +44,7 @@ changes and new files included.
   pumasi logs ID     its output so far (--tail N)
   pumasi attach ID   its output from the start, until it ends; ends with its exit code
   pumasi get ID      bring back its --get files
+  pumasi forward ID [PORT]   a port here that leads to its $PUMASI_PORT
   pumasi stop ID     end it
 
   pumasi hosts   the machines, what is free there and why one takes nothing (--json)
@@ -69,7 +72,7 @@ func main() {
 		os.Exit(2)
 	}
 	cmds := map[string]func([]string) error{
-		"run": runRun, "runs": runRuns, "logs": runLogs, "attach": runAttach, "get": runGet, "stop": runStop,
+		"run": runRun, "runs": runRuns, "logs": runLogs, "attach": runAttach, "get": runGet, "stop": runStop, "forward": runForward,
 		"hosts": runHosts, "invite": runInvite, "up": runUp, "service": runService, "skill": runSkill,
 		"join": runJoin, "agent": runAgent, "doctor": runDoctor, "leave": runLeave,
 	}

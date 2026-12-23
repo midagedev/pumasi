@@ -168,7 +168,7 @@ func runAttach(args []string) error {
 		<-sig // only looking: the command goes on
 		os.Exit(130)
 	}()
-	return follow(context.Background(), id, make(chan os.Signal), "", false)
+	return follow(context.Background(), begun{id: id}, make(chan os.Signal), runOpts{}, taken{})
 }
 
 func runGet(args []string) error {

@@ -99,3 +99,29 @@ func TestSumUp(t *testing.T) {
 		}
 	}
 }
+
+func TestAHostThatIsAway(t *testing.T) {
+	both, onlyB, none := []hub.HostInfo{{Name: "a", Connected: true}, {Name: "b", Connected: true}}, []hub.HostInfo{{Name: "a"}, {Name: "b", Connected: true}}, []hub.HostInfo{{Name: "a"}, {Name: "b"}}
+	look := func(seen ...[]hub.HostInfo) (gone bool) {
+		a := away{host: "a"}
+		for _, hs := range seen {
+			gone = a.look(hs, 3*lookEvery)
+		}
+		return gone
+	}
+	if !look(onlyB, onlyB, onlyB) {
+		t.Error("it is gone")
+	}
+	if look(onlyB, onlyB, both, onlyB) {
+		t.Error("it came back in between")
+	}
+	if look(none, none, none, none, onlyB) {
+		t.Error("nobody was there: this machine was offline")
+	}
+	if !look(onlyB, none, onlyB, onlyB) {
+		t.Error("what was counted before is lost")
+	}
+	if !look(onlyB[1:], onlyB[1:], onlyB[1:]) {
+		t.Error("it left for good")
+	}
+}

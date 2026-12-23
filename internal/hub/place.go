@@ -25,6 +25,8 @@ type Need struct {
 	Host     string `json:"host,omitempty"` // only this one
 	// Hosts: only these (nil = any). What the user allows for the repository.
 	Hosts []string `json:"hosts,omitempty"`
+	// Not: hosts it was on and lost.
+	Not []string `json:"not,omitempty"`
 	// Tools are programs the host must have.
 	Tools []string `json:"tools,omitempty"`
 	CPUs  float64  `json:"cpus,omitempty"` // 0 = as learned
@@ -155,6 +157,8 @@ func fits(n Need, h view) (freeCPU float64, r *refusal) {
 		return 0, &refusal{why: "not the host asked for", never: true}
 	case n.Hosts != nil && !slices.Contains(n.Hosts, h.name):
 		return 0, &refusal{why: "not for this repository (config.yaml)", never: true}
+	case slices.Contains(n.Not, h.name):
+		return 0, &refusal{why: "was lost with this command", never: true}
 	case h.state != nil && n.OS != "" && n.OS != h.state.OS:
 		return 0, &refusal{why: "runs " + h.state.OS, never: true}
 	case h.state != nil && n.Arch != "" && n.Arch != h.state.Arch:

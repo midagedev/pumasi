@@ -72,6 +72,14 @@ When there is no room the command waits. Smaller ones may pass it for two minute
 
 `--each` and `--shards` are one snapshot and several ordinary runs, started and followed by one `pumasi run`. The hosts and the hub know only that they belong together (`Needs.Group`), to spread them. Each has its own size, place in the line, output and id. `--shards` beyond the number of hosts share a checkout, as two commands of one tree always do.
 
+## A lost host
+
+`--failover` watches the hub's list of hosts. It counts only looks at which this run's host was away and another was there; so neither the sleep of the machine you work at nor its lost network moves a command. A host that comes back and says that the run ended without an exit code went down, and that counts at once. The same snapshot then starts on another host. When it ends, the first run is stopped if its host is back. Until then both may run: hence only on request.
+
+## A port of a run
+
+`--forward` listens at 127.0.0.1 here. Each connection becomes an HTTP upgrade through the hub to the host, over the connection the host keeps, and there to `$PUMASI_PORT` or one of the nine after it. The host opens nothing, and connects to no other port than the run's own.
+
 ## Resources, the machine alone, and the locks of others
 
 These are decided on the host, by the supervisors, with `flock`: a lock is gone when its process is, however it ended. The hub looks at the same things first only to send a command where it need not wait.

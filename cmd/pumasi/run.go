@@ -233,6 +233,9 @@ type runOpts struct {
 	argv              []string
 	each              string // host, os or arch: once on each
 	shards            int
+	failover          time.Duration // start again elsewhere when the host is gone this long (0 = never)
+	forward           listFlag
+	ports             *forwards
 	repoWith, repoGet []string  // of .pumasi.yaml, from the top of the tree
 	say               io.Writer // for pumasi's own lines
 }
@@ -267,6 +270,8 @@ func runRun(args []string) error {
 	fs.Var(&o.get, "get", "a file or glob to bring back when the command ends (repeatable)")
 	fs.DurationVar(&o.wait, "wait", 0, "wait at most this long for room (default: until there is)")
 	fs.BoolVar(&o.orLocal, "or-local", false, "run it here when there is no room, after --wait if given")
+	fs.DurationVar(&o.failover, "failover", 0, "start the command again on another host when its own is gone for this long, or went down (default: wait for it)")
+	fs.Var(&o.forward, "forward", "a port of this machine that leads to the command's $PUMASI_PORT; given again, to the port after it")
 	fs.StringVar(&o.as, "as", "", "what the command is, when a wrapper hides it (`runs` shows it, times are learned by it, rules match it)")
 	fs.BoolVar(&o.detach, "d", false, "print the run's id and return")
 	fs.BoolVar(&o.detach, "detach", false, "the same as -d")
@@ -289,10 +294,22 @@ func runRun(args []string) error {
 	if err := o.checkMany(); err != nil {
 		return err
 	}
+	switch {
+	case o.failover < 0 || (o.failover > 0 && o.failover < 10*time.Second):
+		return errors.New("--failover: at least 10s; a host may lose its connection for a moment")
+	case o.failover > 0 && (o.detach || o.need.Host != "" || o.each != ""):
+		return errors.New("--failover does not go with -d (nobody would watch), --host or --each (there is no other host)")
+	case len(o.forward) > 0 && (o.detach || o.each != "" || o.shards > 0):
+		return errors.New("--forward does not go with -d, --each or --shards; `pumasi forward ID PORT` is for a command that runs")
+	}
+	var err error
+	if o.ports, err = openPorts(o.forward); err != nil {
+		return fmt.Errorf("--forward: %w", err)
+	}
+	defer o.ports.close()
 	if o.need.Class = slices.Index([]string{"high", "normal", "low"}, *priority); o.need.Class < 0 {
 		return fmt.Errorf("--priority %s: high, normal or low", *priority)
 	}
-	var err error
 	if o.need.Mem, err = parseBytes(*mem); err != nil {
 		return fmt.Errorf("--mem: %w", err)
 	}
@@ -339,7 +356,8 @@ func runRun(args []string) error {
 		fmt.Println(r.id)
 		return nil
 	}
-	return follow(ctx, r.id, sig, r.top, o.need.Exclusive || o.verbose)
+	o.ports.serve(r.id, os.Stderr)
+	return follow(ctx, r, sig, o, t)
 }
 
 var errRunHere = errors.New("run it here")
@@ -619,33 +637,28 @@ func leave(sig <-chan os.Signal, told <-chan struct{}, twice time.Duration) {
 // follow prints a run's output until it ends, brings back its files and
 // returns its exit code. The first signal stops the command, the second only
 // this side.
-func follow(ctx context.Context, id string, sig <-chan os.Signal, top string, quiet bool) error {
-	c := anyRun()
+func follow(ctx context.Context, r begun, sig <-chan os.Signal, o runOpts, t taken) error {
+	c, w := anyRun(), &watched{now: r}
 	go func() {
 		<-sig
 		fmt.Fprintln(os.Stderr, "pumasi: stopping the command (again: leave it to the host and quit)")
 		told := make(chan struct{})
 		go func() {
 			defer close(told)
-			if err := c.Stop(ctx, id); err != nil {
+			if err := w.stop(ctx); err != nil {
 				fmt.Fprintln(os.Stderr, "pumasi: the host was not told:", err)
 			}
 		}()
 		leave(sig, told, twice)
-		fmt.Fprintf(os.Stderr, "pumasi: to see it again: pumasi attach %s\n", id)
+		fmt.Fprintf(os.Stderr, "pumasi: to see it again: pumasi attach %s\n", w.run().id)
 		os.Exit(130)
 	}()
-	said := false
-	code, err := c.Follow(ctx, id, os.Stdout, os.Stderr, func(err error) {
-		if !said {
-			fmt.Fprintf(os.Stderr, "pumasi: lost the host (%v); the command goes on there, trying again (later: pumasi attach %s)\n", err, id)
-		}
-		said = true
-	})
+	code, err := w.watch(ctx, o, t, os.Stdout, os.Stderr)
 	if err != nil {
 		return err
 	}
-	if quiet {
+	id, top := w.run().id, r.top
+	if o.need.Exclusive || o.verbose {
 		sayHowQuiet(id)
 	}
 	if top != "" {

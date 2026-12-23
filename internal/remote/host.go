@@ -191,6 +191,7 @@ func (h *Host) Handler() http.Handler {
 			http.ServeFile(w, r, filepath.Join(h.dir(t.ID), "files.tar"))
 		}
 	})
+	mux.HandleFunc("GET /v1/run/{id}/port/{n}", h.port)
 	mux.HandleFunc("POST /v1/run/{id}/stop", func(w http.ResponseWriter, r *http.Request) {
 		t, ok := h.run(r.PathValue("id"))
 		if !ok {

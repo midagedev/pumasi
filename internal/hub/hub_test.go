@@ -293,3 +293,36 @@ func TestTimesByHost(t *testing.T) {
 		t.Errorf("of another command: %v", got)
 	}
 }
+
+// A server in a run is reached through the hub and the host's connection.
+func TestAPortOfARun(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("no python3")
+	}
+	r, dir := newRig(t), repo(t)
+	r.host("one", 1)
+	_, st := r.start(dir, "sh", "-c", "exec python3 -u -m http.server --bind 127.0.0.1 $PUMASI_PORT")
+	c := &remote.Client{HTTP: http.DefaultClient, Base: r.srv.URL}
+	for range 2 {
+		conn, err := c.Port(context.Background(), st.ID, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.WriteString(conn, "GET /a HTTP/1.0\r\n\r\n")
+		b, _ := io.ReadAll(conn)
+		conn.Close()
+		if !strings.HasSuffix(string(b), "\r\n\r\none\n") {
+			t.Errorf("%q", b)
+		}
+	}
+	for n, why := range map[int]string{1: "nothing listens", 10: "bad port", -1: "bad port"} {
+		if conn, err := c.Port(context.Background(), st.ID, n); err == nil || !strings.Contains(err.Error(), why) {
+			t.Errorf("%d: %v %v", n, conn, err)
+		}
+	}
+	_ = c.Stop(context.Background(), st.ID)
+	r.follow(st.ID)
+	if _, err := c.Port(context.Background(), st.ID, 0); err == nil || !strings.Contains(err.Error(), "has ended") {
+		t.Error(err)
+	}
+}

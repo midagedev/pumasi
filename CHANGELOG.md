@@ -15,6 +15,8 @@
 - Firefox starts in tests on Linux hosts.
 - `$PUMASI_PORT` and the nine ports after it belong to one command alone, so that several agents can test their servers on one machine.
 - `--each host|os|arch` runs a command on each at the same time, `--shards N` splits one over the hosts.
+- `--failover 2m` starts a command again on another host when its own is gone.
+- `--forward 5173` and `pumasi forward ID` bring a server on a host to a port here.
 - Commands of one tree that start together send it once.
 - `--arch`, and `--tool` for a program the host must have. A host without the command's own program is passed over.
 - `config.yaml` says which repositories may go to which hosts, or nowhere.

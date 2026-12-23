@@ -170,6 +170,7 @@ func (s *supervisor) run() int {
 		} else {
 			s.ports = f // until this process ends
 			os.Setenv("PUMASI_PORT", strconv.Itoa(port))
+			_ = os.WriteFile(filepath.Join(s.dir, "port"), []byte(strconv.Itoa(port)), 0o600) // for Host.port
 		}
 	}
 	if s.First != "" {
