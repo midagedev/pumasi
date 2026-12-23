@@ -10,6 +10,7 @@
 - `--get` brings files back, `--with` sends an ignored one, `--or-local` falls back to this machine, `--wait` gives up (exit code 75).
 - `--as` names a command that a wrapper script hides.
 - `.pumasi.yaml` keeps a repository's flags, and rules for the commands they match.
+- On Linux a stopped background process is gone, not a zombie until the command ends.
 - Firefox starts in tests on Linux hosts.
 - `$PUMASI_PORT` and the nine ports after it belong to one command alone, so that several agents can test their servers on one machine.
 - `pumasi skill` prints or installs the instructions for an agent.

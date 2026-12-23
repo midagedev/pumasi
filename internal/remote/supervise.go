@@ -137,6 +137,11 @@ func Inner(args []string) {
 	switch args[0] {
 	case "supervise":
 		err = Supervise(args[1:])
+	case "reap":
+		var code int
+		if code, err = reap(args[1:]); err == nil {
+			os.Exit(code)
+		}
 	case "confined":
 		err = Confined(args[1:])
 	default:
@@ -452,7 +457,7 @@ func (s *supervisor) command(argv []string, env map[string]string) (code int, se
 		s.say("%s: not found on this host (PATH=%s)", argv[0], os.Getenv("PATH"))
 		return 127, 0
 	}
-	argv = slices.Concat(s.Cap, s.Wrap, []string{bin}, argv[1:])
+	argv = slices.Concat(s.Cap, reaped(), s.Wrap, []string{bin}, argv[1:])
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	cmd.Env = os.Environ()
