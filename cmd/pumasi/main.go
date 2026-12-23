@@ -53,6 +53,12 @@ const usage = `pumasi places self-hosted GitHub Actions runners across your mach
 
 expedite, mode and priority add|rm ask the running up (its dashboard address).
 
+Being tried out, on this machine alone:
+  pumasi lend    keep checkouts here and run what pumasi run sends
+  pumasi run [--env NAME] -- <command>
+                 run it in a copy of this working tree, uncommitted changes and
+                 new files included; prints its output, ends with its exit code
+
 On a host that joined:
   pumasi doctor  check the way to the controller, what runners need here, and the agent
   pumasi leave   remove this host from the controller and pumasi from this host
@@ -81,6 +87,10 @@ func main() {
 		err = runStatus(args)
 	case "open":
 		err = runOpen(args)
+	case "run":
+		err = runRun(args)
+	case "lend":
+		err = runLend(args)
 	case "agent":
 		err = runAgent(args)
 	case "invite":
