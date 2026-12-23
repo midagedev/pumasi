@@ -89,7 +89,7 @@ A GPU that shares the machine's memory is a hole in this. On a DGX Spark, 2 GB o
 
 The command can write in the host user's home only to its slot, its repository's git directory, its run directory, and the caches in `internal/remote/confine.go`, together with directories that variables such as `CARGO_HOME` named when the host joined. macOS: a `sandbox-exec` profile. Linux: Landlock, applied by `pumasi confined`, which then becomes the command. It needs no privilege and no package. bubblewrap was tried first, and the kernel here refused it to an ordinary user.
 
-With Landlock a command cannot create new entries directly in `/` or `/home`, cannot mount, and cannot gain privileges (`sudo` fails).
+With Landlock a command cannot create new entries directly in `/` or `/home`, cannot mount, and cannot gain privileges (`sudo` fails). A program that must make a directory of its own in the home does not get it. Firefox then hangs without a message, so the host makes that directory, empty, when it starts.
 
 ## Measured
 

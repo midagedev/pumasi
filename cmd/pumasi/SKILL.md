@@ -58,7 +58,7 @@ pumasi run -- sh -c 'PORT=$PUMASI_PORT npm run e2e'     # when the project reads
 ```
 
 - In single quotes: `$PUMASI_PORT` has its value on the host, not here.
-- Headless only. Browsers are downloaded once and kept there. When Playwright says that system libraries are missing, tell the user: `playwright install-deps` needs root.
+- Headless only. Browsers are downloaded once and kept there; `--project` in a run for each browser, all at once with one `--output` directory each, is quicker than one run. When Playwright says that system libraries are missing, tell the user: `playwright install-deps` needs root.
 - `--get` brings the report and the traces back also when tests fail.
 - Screenshots differ between macOS and Linux. Make the baselines on the system that compares them: `--os linux --get tests/__screenshots__`.
 - Databases and containers on the host are shared as well. Name yours after `$PUMASI_RUN`, and remove them at the end.
