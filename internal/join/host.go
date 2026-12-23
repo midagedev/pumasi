@@ -20,17 +20,25 @@ import (
 	"github.com/hashicorp/yamux"
 )
 
-// HostConfig is what a joined host keeps (join.json): where its controller is,
+// HostConfig is what a joined host keeps (join.json): where its hub is,
 // how to recognise it, who the host is and what it lends.
 type HostConfig struct {
-	Controller string  `json:"controller"` // host:port
-	Pin        string  `json:"pin"`
-	ID         string  `json:"id"`
-	Secret     string  `json:"secret"`
-	Name       string  `json:"name"`
-	Kind       string  `json:"kind"`
-	CPUs       float64 `json:"cpus"`
-	Mem        int64   `json:"mem"`
+	Hub    string  `json:"hub"` // host:port
+	Pin    string  `json:"pin"`
+	ID     string  `json:"id"`
+	Secret string  `json:"secret"`
+	Name   string  `json:"name"`
+	Kind   string  `json:"kind"`
+	CPUs   float64 `json:"cpus"`
+	Mem    int64   `json:"mem"`
+	// The host's own affair, not told to the hub.
+	Path     string            `json:"path,omitempty"`     // PATH for commands, from the shell the join line ran in
+	Env      map[string]string `json:"env,omitempty"`      // where that shell says toolchains are (remote.ToolVars)
+	Work     string            `json:"work,omitempty"`     // where the checkouts are ("" = with the rest)
+	Disk     int64             `json:"disk,omitempty"`     // the most the checkouts may take
+	Slots    int               `json:"slots,omitempty"`    // checkouts of one repository
+	OpenHome bool              `json:"openHome,omitempty"` // commands may write anywhere in the home
+	ByHand   bool              `json:"byHand,omitempty"`   // no service keeps the agent running (join --no-service)
 }
 
 // LoadHostConfig reads join.json.
@@ -55,8 +63,8 @@ func (c HostConfig) Save(path string) error {
 // NewHostID makes the id and secret of a host that joins for the first time.
 func NewHostID() (id, secret string) { return randomHex(8), randomHex(24) }
 
-// ErrPin: the server answering at the controller's address has another key.
-var ErrPin = errors.New("the controller's certificate does not match the invite")
+// ErrPin: the server answering at the hub's address has another key.
+var ErrPin = errors.New("the hub's certificate does not match the invite")
 
 // tlsConfig trusts exactly the key the invite named, and nothing else about the certificate.
 func (c HostConfig) tlsConfig() *tls.Config {
@@ -79,7 +87,7 @@ func (c HostConfig) tlsConfig() *tls.Config {
 
 func (c HostConfig) dial(ctx context.Context) (net.Conn, error) {
 	d := tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}, Config: c.tlsConfig()}
-	return d.DialContext(ctx, "tcp", c.Controller)
+	return d.DialContext(ctx, "tcp", c.Hub)
 }
 
 func (c HostConfig) client() *http.Client {
@@ -88,7 +96,7 @@ func (c HostConfig) client() *http.Client {
 		DisableKeepAlives: true}}
 }
 
-// CheckPin connects once and reports whether the controller shows the invited key.
+// CheckPin connects once and reports whether the hub shows the invited key.
 func (c HostConfig) CheckPin(ctx context.Context) error {
 	conn, err := c.dial(ctx)
 	if err != nil {
@@ -97,7 +105,7 @@ func (c HostConfig) CheckPin(ctx context.Context) error {
 	return conn.Close()
 }
 
-// Refused is the controller saying no, in its own words.
+// Refused is the hub saying no, in its own words.
 type Refused struct {
 	Code int
 	Why  string
@@ -107,7 +115,7 @@ func (r *Refused) Error() string { return r.Why }
 
 func (c HostConfig) post(ctx context.Context, path string, reg Registration) error {
 	b, _ := json.Marshal(reg)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+c.Controller+path, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+c.Hub+path, bytes.NewReader(b))
 	if err != nil {
 		return err
 	}
@@ -130,18 +138,18 @@ func (c HostConfig) Register(ctx context.Context, token string, probe bool) erro
 		Name: c.Name, Kind: c.Kind, CPUs: c.CPUs, Mem: c.Mem})
 }
 
-// Leave tells the controller this host is gone.
+// Leave tells the hub this host is gone.
 func (c HostConfig) Leave(ctx context.Context) error {
 	return c.post(ctx, "/v1/leave", Registration{ID: c.ID, Secret: c.Secret})
 }
 
-// Download fetches the controller's build for a system into w.
+// Download fetches the hub's build for a system into w.
 func (c HostConfig) Download(ctx context.Context, goos, arch string, w io.Writer) error {
 	name := DistName(goos, arch)
 	if name == "" {
 		return fmt.Errorf("download: there is no pumasi build for %s/%s", goos, arch)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+c.Controller+"/dl/"+name, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+c.Hub+"/dl/"+name, nil)
 	if err != nil {
 		return err
 	}
@@ -151,7 +159,7 @@ func (c HostConfig) Download(ctx context.Context, goos, arch string, w io.Writer
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download: the controller answered %s", resp.Status)
+		return fmt.Errorf("download: the hub answered %s", resp.Status)
 	}
 	_, err = io.Copy(w, resp.Body)
 	return err
@@ -165,7 +173,7 @@ type Host struct {
 	OS      string // GOOS
 	Arch    string
 	Handler http.Handler
-	// Upgrade replaces this process with the controller's build want. It only
+	// Upgrade replaces this process with the hub's build want. It only
 	// returns when that did not happen: with the build now running, or an error.
 	Upgrade func(ctx context.Context, want string) (string, error)
 	// State is told of every change: connected, or not and why.
@@ -203,12 +211,12 @@ func (h *Host) Run(ctx context.Context) {
 		h.State(false, why)
 		if connected {
 			h.last, h.note = why, note
-			h.Log.Warn("disconnected from the controller; dialing again", "why", why, "after", time.Since(began).Round(time.Second))
+			h.Log.Warn("disconnected from the hub; dialing again", "why", why, "after", time.Since(began).Round(time.Second))
 			if time.Since(began) > backoffMax {
 				wait = backoffMin
 			}
 		} else {
-			h.Log.Warn("cannot connect to the controller", "controller", h.Config.Controller, "why", why, "retryIn", wait)
+			h.Log.Warn("cannot connect to the hub", "hub", h.Config.Hub, "why", why, "retryIn", wait)
 		}
 		select {
 		case <-ctx.Done():
@@ -226,7 +234,7 @@ func (h *Host) connect(ctx context.Context) (bool, string) {
 	if err != nil {
 		return false, dialWhy(err)
 	}
-	req, _ := http.NewRequest(http.MethodPost, "https://"+h.Config.Controller+"/v1/session", nil)
+	req, _ := http.NewRequest(http.MethodPost, "https://"+h.Config.Hub+"/v1/session", nil)
 	req.Header.Set(hdrID, h.Config.ID)
 	req.Header.Set(hdrSecret, h.Config.Secret)
 	req.Header.Set(hdrVersion, h.Version)
@@ -260,7 +268,7 @@ func (h *Host) connect(ctx context.Context) (bool, string) {
 		if want := resp.Header.Get(hdrVersion); resp.StatusCode == http.StatusUpgradeRequired && want != "" {
 			return false, h.upgrade(ctx, want)
 		}
-		return false, "the controller refused: " + strings.TrimSpace(string(body))
+		return false, "the hub refused: " + strings.TrimSpace(string(body))
 	}
 	_ = conn.SetDeadline(time.Time{})
 	wc := watch(conn, br)
@@ -270,7 +278,7 @@ func (h *Host) connect(ctx context.Context) (bool, string) {
 		return false, err.Error()
 	}
 	h.State(true, "")
-	h.Log.Info("connected to the controller", "controller", h.Config.Controller)
+	h.Log.Info("connected to the hub", "hub", h.Config.Hub)
 	srv := &http.Server{Handler: h.Handler, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = srv.Serve(sess) }()
 	select {
@@ -279,17 +287,17 @@ func (h *Host) connect(ctx context.Context) (bool, string) {
 	}
 	_ = srv.Close()
 	_ = sess.Close()
-	return true, wc.why("the controller closed the connection")
+	return true, wc.why("the hub closed the connection")
 }
 
-// upgrade switches to the controller's build. When that fails the host stays
+// upgrade switches to the hub's build. When that fails the host stays
 // on its own build and says so on the next connection.
 func (h *Host) upgrade(ctx context.Context, want string) string {
 	if h.Upgrade == nil {
 		h.stay = "this host cannot replace its own binary"
 		return h.stay
 	}
-	h.Log.Info("the controller serves another build; switching", "from", short(h.Version), "to", short(want))
+	h.Log.Info("the hub serves another build; switching", "from", short(h.Version), "to", short(want))
 	now, err := h.Upgrade(ctx, want)
 	switch {
 	case err != nil:
