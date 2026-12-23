@@ -121,6 +121,13 @@ pumasi run --exclusive -- ./bench.sh             # alone on the host; says how q
 pumasi run --mem 100G -- ./load-model            # kept for it, and ended when it uses more
 ```
 
+A server on a host in the browser here, and a host that may not last:
+
+```sh
+pumasi run --forward 5173 -- sh -c 'pnpm dev --port $PUMASI_PORT --strictPort'    # http://127.0.0.1:5173
+pumasi run --failover 2m -- cargo test           # its host is gone for 2 minutes: again, on another
+```
+
 What a host has, and which locks of others to respect, its owner writes in `host.yaml`: [docs/hosts.md](docs/hosts.md).
 
 A repository can keep flags of its own in `.pumasi.yaml`:
@@ -157,6 +164,7 @@ rules:                   # flags for the commands they match, so that nobody for
 
 **Surviving**
 - The command goes on when your connection, the hub or the agent process ends. Its output is picked up where it broke off.
+- With `--failover` it starts again elsewhere when its host does not come back. Not by itself: a command that may run twice is for you to know. A laptop that slept or lost its own network does not count as a lost host.
 
 ## Safety
 
@@ -187,9 +195,7 @@ What people with several machines want, and pumasi does not do yet:
 
 | You want | Today |
 |---|---|
-| **A host dies: go on elsewhere** | `pumasi run` waits for that host to come back. You start the command again yourself. |
 | **Start commands from a second laptop, or from an agent on a host** | Only the machine with the hub can. |
-| **Open a dev server on a host in the browser here** | Not forwarded. `ssh -L` beside it. |
 | **Wake a sleeping machine, start a cloud VM when it is needed** | You do that. |
 | **Models and data where the command goes** | Only what is in the tree travels. Put them on the hosts, and name them as a resource in [host.yaml](docs/hosts.md) so that `--use` finds the host. |
 | **The same versions everywhere** | A host is asked whether it has the program, not which version. |

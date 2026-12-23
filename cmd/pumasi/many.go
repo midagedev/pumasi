@@ -46,6 +46,7 @@ type one struct {
 	name string // before each line of its output
 	o    runOpts
 	r    begun
+	w    watched
 	dir  string // for its files
 	err  error
 	took time.Duration
@@ -204,16 +205,10 @@ func runMany(ctx context.Context, cancel context.CancelFunc, o runOpts, t taken,
 			defer close(told)
 			mu.Lock()
 			stopped = true
-			var ids []string
-			for _, x := range all {
-				if x.r.id != "" {
-					ids = append(ids, x.r.id)
-				}
-			}
 			mu.Unlock()
 			var wg sync.WaitGroup
-			for _, id := range ids {
-				wg.Go(func() { _ = c.Stop(context.Background(), id) })
+			for _, x := range all {
+				wg.Go(func() { _ = x.w.stop(context.Background()) })
 			}
 			wg.Wait()
 		}()
@@ -230,22 +225,21 @@ func runMany(ctx context.Context, cancel context.CancelFunc, o runOpts, t taken,
 			r, err := begin(ctx, x.o, t)
 			mu.Lock()
 			x.r = r
+			x.w.set(r)
 			late := stopped && r.id != ""
 			mu.Unlock()
 			if late {
-				_ = c.Stop(context.Background(), r.id)
+				_ = x.w.stop(context.Background())
 			}
 			if err != nil || o.detach {
 				x.err = err
 				return
 			}
-			said := false
-			code, err := c.Follow(context.Background(), r.id, so, se, func(err error) {
-				if !said {
-					fmt.Fprintf(se, "pumasi: lost the host (%v); the command goes on there, trying again (later: pumasi attach %s)\n", err, r.id)
-				}
-				said = true
-			})
+			code, err := x.w.watch(context.Background(), x.o, t, so, se)
+			r = x.w.run()
+			mu.Lock()
+			x.r = r
+			mu.Unlock()
 			if x.err = err; err == nil && code != 0 {
 				x.err = exitCode(code)
 			}

@@ -74,6 +74,7 @@ pumasi run -- sh -c 'PORT=$PUMASI_PORT npm run e2e'     # when the project reads
 - Headless only. Browsers are downloaded once and kept there; `--project` in a run for each browser, all at once with one `--output` directory each, is quicker than one run. When Playwright says that system libraries are missing, tell the user: `playwright install-deps` needs root.
 - `--get` brings the report and the traces back also when tests fail.
 - Screenshots differ between macOS and Linux. Make the baselines on the system that compares them: `--os linux --get tests/__screenshots__`.
+- **For the user to look at in their browser**: `pumasi run --forward 5173 -- sh -c 'pnpm dev --port $PUMASI_PORT --strictPort'` in the background; http://127.0.0.1:5173 here is that server while the command runs. `pumasi forward ID 5173` does it for one that runs already.
 - Databases and containers on the host are shared as well. Name yours after `$PUMASI_RUN`, and remove them at the end.
 
 ## Long commands
@@ -87,7 +88,7 @@ pumasi attach $id             # wait for the end; its exit code
 pumasi stop $id
 ```
 
-If the connection breaks, the command goes on there; `pumasi attach` picks it up.
+If the connection breaks, the command goes on there; `pumasi attach` picks it up. A host that dies takes the command with it: `--failover 2m` starts it again on another host when its own is gone that long. Only for commands that may run twice (builds, tests), never for a deployment or a migration: the first one may still be running.
 
 ## When it waits or refuses
 

@@ -179,6 +179,13 @@ func (h *Hub) list() []*host {
 	return out
 }
 
+// member is who x is now: it may join again under another name. Not for callers that hold mu.
+func (h *Hub) member(x *host) join.Member {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return x.m
+}
+
 // sync makes the hosts follow the members.
 func (h *Hub) sync() {
 	members := h.join.Members()
@@ -232,13 +239,13 @@ func (h *Hub) read(ctx context.Context, x *host) {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://host/v1/state", nil)
 	resp, err := x.client.Do(req)
 	if err != nil {
-		h.log.Debug("ask host", "host", x.m.Name, "err", err)
+		h.log.Debug("ask host", "host", h.member(x).Name, "err", err)
 		return
 	}
 	defer resp.Body.Close()
 	var s remote.State
 	if err := json.NewDecoder(resp.Body).Decode(&s); err != nil || resp.StatusCode != http.StatusOK {
-		h.log.Warn("the host's state is unreadable", "host", x.m.Name, "status", resp.Status, "err", err)
+		h.log.Warn("the host's state is unreadable", "host", h.member(x).Name, "status", resp.Status, "err", err)
 		return
 	}
 	h.mu.Lock()
@@ -502,8 +509,8 @@ func (h *Hub) Handler() http.Handler {
 	})
 	mux.HandleFunc("DELETE /hosts/{name}", func(w http.ResponseWriter, r *http.Request) {
 		for _, x := range h.list() {
-			if x.m.Name == r.PathValue("name") {
-				h.join.Forget(x.m.ID)
+			if h.member(x).Name == r.PathValue("name") {
+				h.join.Forget(h.member(x).ID)
 				reply(w, struct{}{})
 				return
 			}
@@ -514,8 +521,8 @@ func (h *Hub) Handler() http.Handler {
 	// A host's own API, by the host's name.
 	mux.HandleFunc("/on/{name}/", func(w http.ResponseWriter, r *http.Request) {
 		for _, x := range h.list() {
-			if x.m.Name == r.PathValue("name") {
-				http.StripPrefix("/on/"+x.m.Name, x.proxy).ServeHTTP(w, r)
+			if h.member(x).Name == r.PathValue("name") {
+				http.StripPrefix("/on/"+h.member(x).Name, x.proxy).ServeHTTP(w, r)
 				return
 			}
 		}
@@ -557,7 +564,7 @@ func (h *Hub) where(ctx context.Context, id string) (*host, error) {
 	var away []string
 	for _, x := range h.list() { // it may have started since they were last asked
 		if !x.peer.Link().Connected {
-			away = append(away, x.m.Name)
+			away = append(away, h.member(x).Name)
 			continue
 		}
 		x.asking.Lock()
