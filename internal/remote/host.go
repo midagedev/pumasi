@@ -586,12 +586,19 @@ func (h *Host) ended(t *tracked) {
 }
 
 // hostEnv is the few variables a toolchain of this user needs. The rest of the
-// host process's environment, credentials among it, stays with it.
+// host process's environment, credentials among it, stays with it. So does the
+// language of a Linux machine: the same tests passed on one in English and
+// failed on one in Korean, and messages should read the same everywhere.
 func hostEnv(env []string, path string, adds ...map[string]string) []string {
 	out := []string{"PATH=" + path}
+	linux := runtime.GOOS == "linux"
+	if linux {
+		out = append(out, "LANG=C.UTF-8")
+	}
 	for _, kv := range env {
 		k, _, _ := strings.Cut(kv, "=")
 		switch {
+		case linux && (k == "LANG" || strings.HasPrefix(k, "LC_")):
 		case k == "HOME", k == "USER", k == "LOGNAME", k == "SHELL", k == "TMPDIR", k == "LANG", strings.HasPrefix(k, "LC_"):
 			out = append(out, kv)
 		}

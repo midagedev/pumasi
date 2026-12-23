@@ -79,7 +79,8 @@ type supervisor struct {
 	held    []*os.File
 	alone   *os.File // the machine for this run alone
 	hold    *os.File // a share of Hold
-	now     string   // the phase
+	ports   *os.File
+	now     string // the phase
 }
 
 // Supervise is `pumasi supervise DIR`: the one process that sees a run
@@ -136,6 +137,11 @@ func Inner(args []string) {
 	switch args[0] {
 	case "supervise":
 		err = Supervise(args[1:])
+	case "reap":
+		var code int
+		if code, err = reap(args[1:]); err == nil {
+			os.Exit(code)
+		}
 	case "confined":
 		err = Confined(args[1:])
 	default:
@@ -156,6 +162,15 @@ func (s *supervisor) run() int {
 	if err := os.Chdir(s.At); err != nil {
 		s.say("%v", err)
 		return 125
+	}
+	if os.Getenv("PUMASI_PORT") == "" { // --env and host.yaml may name one
+		port, f, err := takePorts(filepath.Join(s.Root, "locks"))
+		if err != nil {
+			s.say("no $PUMASI_PORT: %v", err)
+		} else {
+			s.ports = f // until this process ends
+			os.Setenv("PUMASI_PORT", strconv.Itoa(port))
+		}
 	}
 	if s.First != "" {
 		if c := s.acquire(false); c != 0 {
@@ -442,7 +457,7 @@ func (s *supervisor) command(argv []string, env map[string]string) (code int, se
 		s.say("%s: not found on this host (PATH=%s)", argv[0], os.Getenv("PATH"))
 		return 127, 0
 	}
-	argv = slices.Concat(s.Cap, s.Wrap, []string{bin}, argv[1:])
+	argv = slices.Concat(s.Cap, reaped(), s.Wrap, []string{bin}, argv[1:])
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	cmd.Env = os.Environ()

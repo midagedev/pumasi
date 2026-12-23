@@ -318,6 +318,16 @@ func TestDetachedEndsWithTheRun(t *testing.T) {
 	}
 }
 
+// As under init: a daemon that was stopped is gone, and no zombie.
+func TestOrphansAreReaped(t *testing.T) {
+	r, _ := ruled(t, 1, "")
+	st := r.launch(repo(t), StartRequest{}, `sh -c 'sleep 300 & echo $! >pid'; p=$(cat pid); kill $p
+for i in $(seq 100); do kill -0 $p 2>/dev/null || { echo gone; exit 3; }; sleep 0.05; done; echo still there`)
+	if code, out, errs := r.follow(st.ID); code != 3 || out != "gone\n" {
+		t.Errorf("%d %q %q", code, out, errs)
+	}
+}
+
 func TestWaitedFor(t *testing.T) {
 	for file, want := range map[string]bool{
 		"/l/gate.lock": true, "/l/other.lock": false,
@@ -389,6 +399,20 @@ func TestEnvOfTheHost(t *testing.T) {
 	st := r.launch(repo(t), StartRequest{Env: map[string]string{"MINE": "1"}}, `echo "$DATA $FROM_PROFILE $MINE ${PATH%%:*} $PUMASI_RUN"`)
 	if _, out, _ := r.follow(st.ID); out != "/data a b 1 /opt/x "+st.ID+"\n" {
 		t.Errorf("%q", out)
+	}
+}
+
+func TestLanguageOfTheHost(t *testing.T) {
+	env := []string{"LANG=ko_KR.UTF-8", "LC_ALL=ko_KR.UTF-8", "HOME=/h", "TOKEN=x"}
+	want := []string{"PATH=/bin", "LANG=ko_KR.UTF-8", "LC_ALL=ko_KR.UTF-8", "HOME=/h"}
+	if runtime.GOOS == "linux" {
+		want = []string{"PATH=/bin", "LANG=C.UTF-8", "HOME=/h"}
+	}
+	if got := hostEnv(env, "/bin"); !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+	if got := hostEnv(env, "/bin", map[string]string{"LANG": "de_DE.UTF-8"}); got[len(got)-1] != "LANG=de_DE.UTF-8" {
+		t.Errorf("--env does not win: %q", got)
 	}
 }
 

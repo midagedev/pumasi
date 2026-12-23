@@ -72,6 +72,12 @@ pumasi logs $id --tail 40; pumasi attach $id; pumasi stop $id
 pumasi runs; pumasi hosts                        # --json for programs
 ```
 
+Browser tests and other servers: each command has ten ports of its own, from `$PUMASI_PORT` on, so that agents who test the same application at once do not meet.
+
+```sh
+pumasi run --get playwright-report -- sh -c 'PORT=$PUMASI_PORT pnpm exec playwright test'
+```
+
 Machines with a GPU, benchmarks, and commands that must not disturb each other:
 
 ```sh

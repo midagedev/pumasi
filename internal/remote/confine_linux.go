@@ -44,6 +44,10 @@ func newConfiner(h *Host) confiner {
 		}
 	}
 	args = append(args, cacheDirs(h, hm)...)
+	// Firefox makes this directory at every start, whatever profile it is given,
+	// and when it cannot, it hangs without a word. That it is there is enough:
+	// the profiles of the user stay closed to commands.
+	_ = os.MkdirAll(filepath.Join(hm, ".config", "mozilla", "firefox"), 0o700)
 	return confiner{wrap: func(repo, slot, run string, more []string) []string {
 		a := append(slices.Clone(args), "--own", real(slot), filepath.Join(real(repo), "git"), real(run))
 		for _, g := range more {

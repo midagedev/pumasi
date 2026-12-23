@@ -30,7 +30,7 @@ resources:
 exclusive:
   locks: [/var/lock/bench.lock]
 
-# For every command
+# For every command. LANG is C.UTF-8 on Linux unless it is set here
 env: {MODELS: /data/models}
 profile: ~/toolchain-env.sh               # a bash file; what it exports is set
 write: [~/results]                        # more of the home that commands may write to; it must exist

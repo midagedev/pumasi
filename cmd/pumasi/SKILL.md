@@ -35,6 +35,34 @@ Do not commit, push or copy anything first: tracked files as they are now and ne
 - `--priority high` only when the user wants it before others' commands.
 - If the repository has `.pumasi.yaml`, its rules add such flags by themselves. `this repository wants --env X=...` means: decide X, do not guess it away.
 
+## Servers and browser tests
+
+Commands on a host share its ports, and another agent may run the same tests there now. **Never use a fixed port.** `$PUMASI_PORT` is one that only this command has, and so are the nine after it. Let the configuration read it, with the usual port for a run without pumasi:
+
+```ts
+// playwright.config.ts
+const port = Number(process.env.PUMASI_PORT ?? 4173)
+export default defineConfig({
+  use: { baseURL: `http://127.0.0.1:${port}` },
+  webServer: {
+    command: `pnpm preview --port ${port} --strictPort`,
+    url: `http://127.0.0.1:${port}`,
+    reuseExistingServer: false, // true could test the app of another agent
+  },
+})
+```
+
+```sh
+pumasi run --get playwright-report --get test-results -- sh -c 'pnpm install --frozen-lockfile && pnpm exec playwright install chromium && pnpm exec playwright test --reporter=html'
+pumasi run -- sh -c 'PORT=$PUMASI_PORT npm run e2e'     # when the project reads another name
+```
+
+- In single quotes: `$PUMASI_PORT` has its value on the host, not here.
+- Headless only. Browsers are downloaded once and kept there; `--project` in a run for each browser, all at once with one `--output` directory each, is quicker than one run. When Playwright says that system libraries are missing, tell the user: `playwright install-deps` needs root.
+- `--get` brings the report and the traces back also when tests fail.
+- Screenshots differ between macOS and Linux. Make the baselines on the system that compares them: `--os linux --get tests/__screenshots__`.
+- Databases and containers on the host are shared as well. Name yours after `$PUMASI_RUN`, and remove them at the end.
+
 ## Long commands
 
 A command longer than your tool's time limit is stopped when the tool stops `pumasi run`. Start it detached instead:

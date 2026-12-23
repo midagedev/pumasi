@@ -21,6 +21,15 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestShortage(t *testing.T) {
+	if p := shortage(40, 251<<30, 234<<30); p != 0 {
+		t.Errorf("a service at its own limit: %v", p)
+	}
+	if p := shortage(40, 251<<30, 20<<30); p != 40 {
+		t.Errorf("a machine that is short: %v", p)
+	}
+}
+
 func TestSessionsIdle(t *testing.T) {
 	now := time.Unix(1000, 0)
 	if d := sessionsIdle([]string{"Type=tty\nActive=yes\nIdleHint=no"}, now); d != nil {

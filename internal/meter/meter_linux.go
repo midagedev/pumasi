@@ -144,8 +144,22 @@ func ReadHost() (Host, error) {
 			}
 		}
 	}
+	if p, ok := h.Pressure["memory"]; ok {
+		h.Pressure["memory"] = shortage(p, h.Mem, h.MemAvail)
+	}
 	h.InputIdle = inputIdle()
 	return h, nil
+}
+
+// shortage is the memory pressure that says something about the machine. The
+// kernel's number also counts processes that wait only for the limit of their
+// own cgroup: one download service with MemoryHigh=4G kept a machine with 230
+// GB available at 40%.
+func shortage(pressure float64, total, avail int64) float64 {
+	if avail > total/4 {
+		return 0
+	}
+	return pressure
 }
 
 func parseMeminfo(s string) (total, avail int64) {
