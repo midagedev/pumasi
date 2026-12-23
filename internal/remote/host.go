@@ -500,7 +500,7 @@ func (h *Host) launch(id string, req StartRequest, slot int, lock *os.File, from
 		return err
 	}
 	sp := spec{ID: id, Root: h.Root, Top: top, At: filepath.Join(top, filepath.FromSlash(req.Dir)), First: req.First, Argv: req.Argv, Get: req.Get,
-		MemLimit: cmp.Or(req.MemLimit, rules.maxMem), Class: req.Class, Always: rules.Always, Hold: rules.Hold, GiveUp: req.GiveUp, Uses: map[string]Resource{}}
+		MemLimit: cmp.Or(req.MemLimit, rules.maxMem), Class: req.Class, Always: rules.Always, Pause: rules.Pause, KnownLocks: rules.knownLocks(), Hold: rules.Hold, GiveUp: req.GiveUp, Uses: map[string]Resource{}}
 	if req.Exclusive {
 		sp.Exclusive = &rules.Exclusive
 	}

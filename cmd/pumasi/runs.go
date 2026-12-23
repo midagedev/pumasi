@@ -83,7 +83,10 @@ func runRuns(args []string) error {
 				state = "waiting"
 				notes = append(notes, r.ID+" waits: "+r.Why)
 			default:
-				if r.UsualSec >= 1 {
+				if strings.HasPrefix(r.Why, "paused") {
+					state = "paused"
+					notes = append(notes, r.ID+" "+r.Why)
+				} else if r.UsualSec >= 1 {
 					state = "running, usually " + remote.Took(time.Duration(r.UsualSec*float64(time.Second)))
 				}
 			}

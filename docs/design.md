@@ -34,7 +34,7 @@ A checkout goes when nothing used it for a month, when all of them take more tha
 
 ## A run
 
-Each run has a supervisor, a small process of its own (`internal/remote/supervise.go`). It holds the slot's lock, waits for what the command needs, runs it, and writes the exit code to a file. It needs neither the agent nor the hub: they can end, be replaced by a new build, and find the run again. Output is two files; a client reads them from an offset, so a broken connection loses nothing. After the command ends, everything left of its session is killed, whatever process groups it made.
+Each run has a supervisor, a small process of its own (`internal/remote/supervise.go`). It holds the slot's lock, waits for what the command needs, runs it, and writes the exit code to a file. It needs neither the agent nor the hub: they can end, be replaced by a new build, and find the run again. Output is two files; a client reads them from an offset, so a broken connection loses nothing. After the command ends, everything left of its session is killed, whatever process groups it made. On Linux that includes what it detached with `setsid`: the supervisor adopts it.
 
 The first Ctrl-C stops the command. SIGKILL and a lost connection do not.
 

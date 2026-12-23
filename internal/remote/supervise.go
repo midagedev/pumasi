@@ -25,22 +25,24 @@ import (
 
 // spec is what a run's supervisor needs to know: spec.json in the run's directory.
 type spec struct {
-	ID        string              `json:"id"`
-	Root      string              `json:"root"` // Host.Root
-	Top       string              `json:"top"`  // the checkout
-	At        string              `json:"at"`   // where in it the command runs
-	First     string              `json:"first,omitempty"`
-	Argv      []string            `json:"argv"`
-	Get       []string            `json:"get,omitempty"`
-	Wrap      []string            `json:"wrap,omitempty"` // put in front of each command: confinement
-	Cap       []string            `json:"cap,omitempty"`  // in front of that: the kernel's memory limit
-	MemLimit  int64               `json:"memLimit,omitempty"`
-	Class     int                 `json:"class"`
-	Exclusive *Locks              `json:"exclusive,omitempty"`
-	Uses      map[string]Resource `json:"uses,omitempty"`
-	Always    Waits               `json:"always"`
-	GiveUp    *time.Time          `json:"giveUp,omitempty"`
-	Hold      *Hold               `json:"hold,omitempty"`
+	ID         string              `json:"id"`
+	Root       string              `json:"root"` // Host.Root
+	Top        string              `json:"top"`  // the checkout
+	At         string              `json:"at"`   // where in it the command runs
+	First      string              `json:"first,omitempty"`
+	Argv       []string            `json:"argv"`
+	Get        []string            `json:"get,omitempty"`
+	Wrap       []string            `json:"wrap,omitempty"` // put in front of each command: confinement
+	Cap        []string            `json:"cap,omitempty"`  // in front of that: the kernel's memory limit
+	MemLimit   int64               `json:"memLimit,omitempty"`
+	Class      int                 `json:"class"`
+	Exclusive  *Locks              `json:"exclusive,omitempty"`
+	Uses       map[string]Resource `json:"uses,omitempty"`
+	Always     Waits               `json:"always"`
+	Pause      bool                `json:"pause,omitempty"`
+	KnownLocks []string            `json:"knownLocks,omitempty"`
+	GiveUp     *time.Time          `json:"giveUp,omitempty"`
+	Hold       *Hold               `json:"hold,omitempty"`
 }
 
 // phase is phase.json: where a run is now.
@@ -77,6 +79,7 @@ type supervisor struct {
 	held    []*os.File
 	alone   *os.File // the machine for this run alone
 	hold    *os.File // a share of Hold
+	now     string   // the phase
 }
 
 // Supervise is `pumasi supervise DIR`: the one process that sees a run
@@ -87,6 +90,7 @@ func Supervise(args []string) error {
 	if len(args) != 1 {
 		return errors.New("supervise: one directory")
 	}
+	adopt()
 	syscall.CloseOnExec(3) // what the command leaves behind must not keep the slot
 	s := &supervisor{dir: args[0], stopped: make(chan struct{}), watch: watch{}}
 	var err error
@@ -178,6 +182,7 @@ func (s *supervisor) run() int {
 }
 
 func (s *supervisor) phase(p, why string) {
+	s.now = p
 	_ = writeJSON(filepath.Join(s.dir, "phase.json"), phase{Phase: p, Why: why, Since: time.Now()})
 }
 
@@ -451,7 +456,12 @@ func (s *supervisor) command(argv []string, env map[string]string) (code int, se
 		s.say("%v", err)
 		return 126, 0
 	}
-	ended, guarded := make(chan struct{}), make(chan struct{})
+	ended, guarded, rested := make(chan struct{}), make(chan struct{}), make(chan time.Duration, 1)
+	if s.Pause {
+		go func() { rested <- s.pauser(ended) }()
+	} else {
+		rested <- 0
+	}
 	go func() {
 		defer close(guarded)
 		if s.MemLimit > 0 {
@@ -461,7 +471,7 @@ func (s *supervisor) command(argv []string, env map[string]string) (code int, se
 	_ = cmd.Wait()
 	close(ended)
 	<-guarded
-	sec = time.Since(began).Seconds()
+	sec = (time.Since(began) - <-rested).Seconds()
 	s.out.BusySec += sec
 	s.out.CPUSec += (cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()).Seconds()
 	if ru, ok := cmd.ProcessState.SysUsage().(*syscall.Rusage); ok {

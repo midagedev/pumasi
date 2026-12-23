@@ -6,8 +6,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -298,6 +301,72 @@ func TestGivesUpWaiting(t *testing.T) {
 	st := r.launch(repo(t), StartRequest{GiveUp: &at}, "echo ran")
 	if code, out, errs := r.follow(st.ID); code != ExitWaited || out != "" || !strings.Contains(errs, "not started within") {
 		t.Errorf("%d %q %q", code, out, errs)
+	}
+}
+
+func TestDetachedEndsWithTheRun(t *testing.T) {
+	if _, err := exec.LookPath("setsid"); err != nil || runtime.GOOS != "linux" {
+		t.Skip("Linux only")
+	}
+	r, tmp := ruled(t, 1, "")
+	pid := filepath.Join(tmp, "pid")
+	st := r.launch(repo(t), StartRequest{}, `setsid -f sh -c 'echo $$ >`+pid+`; exec sleep 300'; until [ -s `+pid+` ]; do sleep 0.05; done`)
+	r.follow(st.ID)
+	n, _ := strconv.Atoi(strings.Join(lines(t, pid), ""))
+	if n == 0 || syscall.Kill(n, 0) == nil {
+		t.Errorf("pid %d still runs", n)
+	}
+}
+
+func TestPausesWhileOthersHaveTheMachine(t *testing.T) {
+	r, tmp := ruled(t, 2, "pause: true\nalways: {wait_files: [$T/lease]}\nresources: {gpu: {}}")
+	dir, lease := repo(t), filepath.Join(tmp, "lease")
+	// A process group of its own, as `timeout` makes, stops too.
+	tick := func(log string) string {
+		return `bash -c 'set -m; (while :; do echo x >>` + log + `; sleep 0.05; done) & p=$!; until [ -e ` + tmp + `/end ]; do sleep 0.05; done; kill $p'`
+	}
+	free, held := filepath.Join(tmp, "free"), filepath.Join(tmp, "held")
+	a := r.launch(dir, StartRequest{}, tick(free))
+	b := r.launch(dir, StartRequest{Needs: Needs{Use: []string{"gpu"}}}, tick(held))
+	r.until(a.ID, PhaseMain)
+	r.until(b.ID, PhaseMain)
+	_ = os.WriteFile(lease, nil, 0o600)
+	why := func(want string) {
+		t.Helper()
+		for end := time.Now().Add(15 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			if _, w := r.phaseOf(a.ID); strings.HasPrefix(w, want) && (w == "") == (want == "") {
+				return
+			} else if time.Now().After(end) {
+				t.Fatalf("%q, not %q", w, want)
+			}
+		}
+	}
+	why("paused: ")
+	time.Sleep(1500 * time.Millisecond) // one born between two looks is stopped at the next
+	f0, h0 := len(lines(t, free)), len(lines(t, held))
+	time.Sleep(time.Second)
+	if f1, h1 := len(lines(t, free)), len(lines(t, held)); f1 != f0 || h1 == h0 {
+		t.Errorf("paused: %d then %d; with the card: %d then %d", f0, f1, h0, h1)
+	}
+	_ = os.Remove(lease)
+	why("")
+	_ = os.WriteFile(filepath.Join(tmp, "end"), nil, 0o600)
+	if code, _, errs := r.follow(a.ID); code != 0 || !strings.Contains(errs, "goes on after a pause") {
+		t.Errorf("%d %q", code, errs)
+	}
+	r.follow(b.ID)
+
+	// One that is paused can be stopped.
+	_ = os.Remove(filepath.Join(tmp, "end"))
+	a = r.launch(dir, StartRequest{}, tick(free))
+	r.until(a.ID, PhaseMain)
+	_ = os.WriteFile(lease, nil, 0o600)
+	why("paused: ")
+	if err := r.c.Stop(context.Background(), a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := r.follow(a.ID); code != 143 {
+		t.Error(code)
 	}
 }
 

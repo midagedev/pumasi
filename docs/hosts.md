@@ -10,6 +10,9 @@ always:
   wait_cmd: /opt/bench/who.sh             # bash; what it prints is in use, nothing = free, a failure = busy
   quiet: 60s                              # and it stays free this long after it was busy
 
+# While always is busy, commands that already run are stopped (SIGSTOP), and go on after.
+pause: true
+
 # A file that is there while commands run, for others who look. {until} is 20 minutes ahead and moves on.
 hold:
   file: /var/lock/builds.hold
@@ -39,6 +42,8 @@ min_free: 300G                            # below this much free disk: no new ch
 ```
 
 `hold`: a file of someone else's by that name is waited for, unless its `until=` is past. pumasi puts its own up, looks at `always` once more and gives way if something came up meanwhile.
+
+`pause` leaves alone what someone may wait for: a command with `--use` or `--exclusive`, and on Linux one that has a lock file of this `host.yaml`, cargo's download lock or a GPU open. A clock goes on in the pause: `timeout 900 cargo test` can run out in it, and stderr then has pumasi's `paused` line before it.
 
 **A script that takes the lock itself** must not find it taken by pumasi: it would wait for the command it is in. Name such a lock under `wait_locks`, not `locks`:
 

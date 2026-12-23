@@ -25,6 +25,9 @@ import (
 type Rules struct {
 	// Always holds every command back while something outside pumasi has the machine.
 	Always Waits `yaml:"always"`
+	// Pause stops running commands, too, while Always is busy. Not those that
+	// hold something themselves (pauser).
+	Pause bool `yaml:"pause"`
 	// Resources are things of which there are only so many, by name (gpu).
 	Resources map[string]Resource `yaml:"resources"`
 	// Exclusive is what a command that wants the machine to itself takes besides.
