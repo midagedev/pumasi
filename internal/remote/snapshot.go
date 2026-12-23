@@ -20,18 +20,31 @@ type Snapshot struct {
 	Repo     string // the same for every worktree of a repository
 	Worktree string
 	Dir      string // the caller's directory within the tree, "" = its top
+	Top      string
 
-	top string
 	env []string // makes git read and write the snapshot's objects
+}
+
+// Top is the top directory of the working tree dir is in, and dir's path from
+// there ("" = it is the top), slash-separated.
+func Top(ctx context.Context, dir string) (top, prefix string, err error) {
+	out, err := git(ctx, dir, nil, nil, "rev-parse", "--show-toplevel", "--show-prefix")
+	if err != nil {
+		return "", "", err
+	}
+	l := strings.Split(string(out), "\n")
+	return l[0], strings.TrimSuffix(l[1], "/"), nil
 }
 
 // ErrIncomplete: the snapshot would lack something the tree has.
 var ErrIncomplete = errors.New("not all of this working tree can be sent")
 
 // Take writes the working tree dir is in as a commit: tracked files as they
-// are now, and new files that .gitignore does not name. The repository is only
-// read. Its index is copied, and the new objects go under state.
-func Take(ctx context.Context, dir, state string) (*Snapshot, error) {
+// are now, new files that .gitignore does not name, and the files of with,
+// which it may name (paths from the top of the tree). The repository is only
+// read. Its index is copied, and the new objects go to a repository of
+// pumasi's own under state.
+func Take(ctx context.Context, dir, state string, with []string) (*Snapshot, error) {
 	out, err := git(ctx, dir, nil, nil, "rev-parse", "--path-format=absolute",
 		"--show-toplevel", "--git-common-dir", "--git-path", "index", "--git-path", "objects", "--show-prefix")
 	if err != nil {
@@ -42,10 +55,10 @@ func Take(ctx context.Context, dir, state string) (*Snapshot, error) {
 		return nil, fmt.Errorf("git rev-parse answered %q", out)
 	}
 	top, common, index, objects := l[0], l[1], l[2], l[3]
-	s := &Snapshot{Repo: digest(common), Worktree: digest(top), Dir: strings.TrimSuffix(l[4], "/"), top: top}
+	s := &Snapshot{Repo: digest(common), Worktree: digest(top), Dir: strings.TrimSuffix(l[4], "/"), Top: top}
 
-	own := filepath.Join(state, "objects", s.Repo)
-	if err := os.MkdirAll(own, 0o700); err != nil {
+	own := filepath.Join(state, "repos", s.Repo)
+	if err := makeOwn(ctx, own, objects); err != nil {
 		return nil, err
 	}
 	tmp, err := os.MkdirTemp(state, "index-")
@@ -53,7 +66,7 @@ func Take(ctx context.Context, dir, state string) (*Snapshot, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(tmp)
-	s.env = []string{"GIT_OBJECT_DIRECTORY=" + own, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + objects}
+	s.env = []string{"GIT_OBJECT_DIRECTORY=" + filepath.Join(own, "objects"), "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + objects}
 	env := append([]string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}, s.env...)
 	if err := copyIndex(index, filepath.Join(tmp, "index")); err != nil {
 		return nil, err
@@ -63,6 +76,21 @@ func Take(ctx context.Context, dir, state string) (*Snapshot, error) {
 	if _, err := git(ctx, top, env, nil, "-c", "core.fsmonitor=false", "-c", "add.ignoreErrors=false",
 		"-c", "advice.addEmbeddedRepo=false", "add", "-A"); err != nil {
 		return nil, err
+	}
+	if len(with) > 0 {
+		var there []string
+		for _, w := range with {
+			if !filepath.IsLocal(w) {
+				return nil, fmt.Errorf("--with %s: not inside the working tree", w)
+			}
+			if _, err := os.Lstat(filepath.Join(top, w)); err != nil {
+				return nil, fmt.Errorf("--with %s: %w", w, err)
+			}
+			there = append(there, ":(top,literal)"+filepath.ToSlash(w))
+		}
+		if _, err := git(ctx, top, env, nil, append([]string{"add", "-A", "-f", "--"}, there...)...); err != nil {
+			return nil, err
+		}
 	}
 	if err := complete(ctx, top, env); err != nil {
 		return nil, err
@@ -81,7 +109,30 @@ func Take(ctx context.Context, dir, state string) (*Snapshot, error) {
 		return nil, err
 	}
 	s.Commit = strings.TrimSpace(string(commit))
+	// The ref keeps the objects for as long as the next snapshot may be sent as
+	// a difference to this one; what no ref keeps, git drops after two weeks.
+	if _, err := git(ctx, own, nil, nil, "update-ref", "refs/worktrees/"+s.Worktree, s.Commit); err != nil {
+		return nil, err
+	}
+	// It fails when the project dropped objects an old snapshot borrowed. The
+	// next snapshot takes that one's place.
+	_, _ = git(ctx, own, nil, nil, "gc", "--auto", "--quiet")
 	return s, nil
+}
+
+// makeOwn makes the repository the snapshots' objects go to. It borrows the
+// project's objects rather than copying them.
+func makeOwn(ctx context.Context, own, objects string) error {
+	if _, err := os.Stat(filepath.Join(own, "HEAD")); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(own, 0o700); err != nil {
+		return err
+	}
+	if _, err := git(ctx, own, nil, nil, "init", "-q", "--bare", "."); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(own, "objects", "info", "alternates"), []byte(objects+"\n"), 0o600)
 }
 
 // complete refuses a tree whose snapshot would hold a stand-in for a file:
@@ -115,7 +166,7 @@ func complete(ctx context.Context, top string, env []string) error {
 func (s *Snapshot) Pack(ctx context.Context, have []string, w io.Writer) error {
 	revs := s.Commit + "\n"
 	if len(have) > 0 {
-		out, err := git(ctx, s.top, s.env, strings.NewReader(strings.Join(have, "\n")+"\n"), "cat-file", "--batch-check=%(objectname) %(objecttype)")
+		out, err := git(ctx, s.Top, s.env, strings.NewReader(strings.Join(have, "\n")+"\n"), "cat-file", "--batch-check=%(objectname) %(objecttype)")
 		if err != nil {
 			return err
 		}
@@ -127,7 +178,7 @@ func (s *Snapshot) Pack(ctx context.Context, have []string, w io.Writer) error {
 	}
 	// Snapshots have no parents. Only with --shallow does git look into commits
 	// it is told of that no history leads to, and leave out what they hold.
-	cmd := gitCmd(ctx, s.top, s.env, "pack-objects", "--revs", "--thin", "--shallow", "--stdout", "--delta-base-offset", "-q")
+	cmd := gitCmd(ctx, s.Top, s.env, "pack-objects", "--revs", "--thin", "--shallow", "--stdout", "--delta-base-offset", "-q")
 	cmd.Stdin, cmd.Stdout = strings.NewReader(revs), w
 	return run(cmd)
 }

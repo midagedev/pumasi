@@ -1,7 +1,7 @@
 // Package join is the other way to attach a host: the host dials the
-// controller. The controller listens on one TLS port; a host connects, proves
+// hub. The hub listens on one TLS port; a host connects, proves
 // who it is and keeps one connection open. Over that connection (yamux) the
-// controller calls the same HTTP contract an ssh tunnel would carry, so
+// hub calls the same HTTP contract an ssh tunnel would carry, so
 // nothing above the transport knows which side placed the call.
 package join
 
@@ -37,12 +37,12 @@ import (
 const (
 	hdrID      = "Pumasi-Id"
 	hdrSecret  = "Pumasi-Secret"
-	hdrVersion = "Pumasi-Version" // also on the answer: the build the controller serves
+	hdrVersion = "Pumasi-Version" // also on the answer: the build the hub serves
 	hdrArch    = "Pumasi-Arch"
-	hdrOS      = "Pumasi-Os"   // linux when absent (hosts from before other systems could join)
+	hdrOS      = "Pumasi-Os"
 	hdrWhy     = "Pumasi-Why"  // why the host's previous session ended, as the host saw it
 	hdrNote    = "Pumasi-Note" // what the host itself had to do with that end (it was stalled, asleep)
-	hdrStay    = "Pumasi-Stay" // why the host could not switch to the controller's build
+	hdrStay    = "Pumasi-Stay" // why the host could not switch to the hub's build
 )
 
 // Why a connection ended, as both sides name it.
@@ -50,12 +50,12 @@ const (
 	WhyKeepalive = "keepalive timeout"
 	WhyReset     = "connection reset"
 	WhyReplaced  = "replaced by a new connection"
-	// WhyExited is the controller's reading of a connection the host closed:
+	// WhyExited is the hub's reading of a connection the host closed:
 	// the agent ended. A host that closed it for another reason says so when it returns.
 	WhyExited = "agent exited"
 )
 
-var distRE = regexp.MustCompile(`^pumasi-(linux|darwin|windows)-(amd64|arm64)$`)
+var distRE = regexp.MustCompile(`^pumasi-(linux|darwin)-(amd64|arm64)$`)
 
 // DistName is the file name of the build for a system, as `make` leaves it in
 // dist and as hosts ask for it ("" = no such build).
@@ -63,9 +63,6 @@ func DistName(goos, arch string) string {
 	name := "pumasi-" + goos + "-" + arch
 	if !distRE.MatchString(name) {
 		return ""
-	}
-	if goos == "windows" {
-		name += ".exe"
 	}
 	return name
 }
@@ -82,7 +79,7 @@ type Registration struct {
 	Mem    int64   `json:"mem"`
 }
 
-// Identity is the controller's TLS key pair. Hosts trust it by Pin alone.
+// Identity is the hub's TLS key pair. Hosts trust it by Pin alone.
 type Identity struct {
 	Cert tls.Certificate
 	Pin  string // curl's --pinnedpubkey form: sha256//<base64 of the SPKI hash>
@@ -93,7 +90,7 @@ func pinOf(cert *x509.Certificate) string {
 	return "sha256//" + base64.StdEncoding.EncodeToString(sum[:])
 }
 
-// LoadIdentity reads the controller's key pair from dir, creating it once.
+// LoadIdentity reads the hub's key pair from dir, creating it once.
 func LoadIdentity(dir string) (Identity, error) {
 	keyPath, crtPath := filepath.Join(dir, "join.key"), filepath.Join(dir, "join.crt")
 	cert, err := tls.LoadX509KeyPair(crtPath, keyPath)
@@ -119,7 +116,7 @@ func newIdentity(keyPath, crtPath string) error {
 		return err
 	}
 	serial, _ := rand.Int(rand.Reader, big.NewInt(1<<62))
-	tmpl := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "pumasi controller"},
+	tmpl := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "pumasi hub"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().AddDate(20, 0, 0),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)

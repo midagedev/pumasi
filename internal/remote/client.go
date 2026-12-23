@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
 	"context"
@@ -11,6 +12,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,7 +52,7 @@ type Refused struct {
 	Why  string
 }
 
-func (r *Refused) Error() string { return "the host refused: " + r.Why }
+func (r *Refused) Error() string { return r.Why }
 
 // Send brings the snapshot to the host and returns how many bytes that took.
 func (c *Client) Send(ctx context.Context, s *Snapshot) (int64, error) {
@@ -104,9 +107,9 @@ func (c *Client) Start(ctx context.Context, r StartRequest) (Started, error) {
 	return out, json.NewDecoder(resp.Body).Decode(&out)
 }
 
-// Cancel ends the run's processes: asked first, killed after a few seconds.
-func (c *Client) Cancel(ctx context.Context, id string) error {
-	resp, err := c.do(ctx, http.MethodPost, "/v1/run/"+url.PathEscape(id)+"/cancel", nil)
+// Stop ends the run's processes: asked first, killed after a few seconds.
+func (c *Client) Stop(ctx context.Context, id string) error {
+	resp, err := c.do(ctx, http.MethodPost, "/v1/run/"+url.PathEscape(id)+"/stop", nil)
 	if err == nil {
 		resp.Body.Close()
 	}
@@ -122,7 +125,8 @@ func (c *Client) Follow(ctx context.Context, id string, stdout, stderr io.Writer
 		before := nout + nerr
 		code, done, err := c.follow(ctx, id, stdout, stderr, &nout, &nerr)
 		var no *Refused
-		if done || ctx.Err() != nil || errors.As(err, &no) {
+		// 502 and 503 are the hub's: the host is not connected just now.
+		if done || ctx.Err() != nil || (errors.As(err, &no) && no.Code != http.StatusBadGateway && no.Code != http.StatusServiceUnavailable) {
 			return code, err
 		}
 		if nout+nerr > before {
@@ -137,8 +141,82 @@ func (c *Client) Follow(ctx context.Context, id string, stdout, stderr io.Writer
 	}
 }
 
+// Output copies what the run has printed so far. ended = it is over, with code.
+func (c *Client) Output(ctx context.Context, id string, stdout, stderr io.Writer) (code int, ended bool, err error) {
+	var nout, nerr int64
+	code, ended, err = c.follow(ctx, id+"?now=1", stdout, stderr, &nout, &nerr)
+	if errors.Is(err, io.EOF) {
+		err = nil // it is still running
+	}
+	return code, ended, err
+}
+
+// Files unpacks what the run left of its Get paths into dir.
+func (c *Client) Files(ctx context.Context, id, dir string) ([]string, error) {
+	resp, err := c.do(ctx, http.MethodGet, "/v1/run/"+url.PathEscape(id)+"/files", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return unpack(resp.Body, dir)
+}
+
+// unpack writes a tar's files under dir and nowhere else: a name or a link
+// that leads out of it is an error (os.Root).
+func unpack(r io.Reader, dir string) ([]string, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	var names []string
+	for tr := tar.NewReader(r); ; {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return names, nil
+		}
+		if err != nil {
+			return names, err
+		}
+		name := path.Clean(h.Name)
+		switch h.Typeflag {
+		case tar.TypeDir:
+			err = root.MkdirAll(name, 0o755)
+		case tar.TypeReg:
+			if err = root.MkdirAll(path.Dir(name), 0o755); err != nil {
+				break
+			}
+			// Beside the file and then in its place: a link that is there is
+			// replaced, not written through.
+			tmp := name + ".pumasi-tmp"
+			var f *os.File
+			if f, err = root.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, h.FileInfo().Mode().Perm()); err != nil {
+				break
+			}
+			_, err = io.Copy(f, tr)
+			if cerr := f.Close(); err == nil {
+				err = cerr
+			}
+			if err == nil {
+				err = root.Rename(tmp, name)
+			}
+			names = append(names, name)
+		case tar.TypeSymlink:
+			if err = root.MkdirAll(path.Dir(name), 0o755); err == nil {
+				_ = root.Remove(name)
+				err = root.Symlink(h.Linkname, name)
+			}
+			names = append(names, name)
+		}
+		if err != nil {
+			return names, fmt.Errorf("%s: %w", h.Name, err)
+		}
+	}
+}
+
 func (c *Client) follow(ctx context.Context, id string, stdout, stderr io.Writer, nout, nerr *int64) (code int, done bool, err error) {
-	resp, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/v1/run/%s/follow?out=%d&err=%d", url.PathEscape(id), *nout, *nerr), nil)
+	id, more, _ := strings.Cut(id, "?")
+	resp, err := c.do(ctx, http.MethodGet, fmt.Sprintf("/v1/run/%s/follow?out=%d&err=%d&%s", url.PathEscape(id), *nout, *nerr, more), nil)
 	if err != nil {
 		return 0, false, err
 	}

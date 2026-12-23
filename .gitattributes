@@ -1,2 +1,2 @@
-# Fixtures and scripts are read byte for byte: no CRLF on a Windows checkout.
+# Fixtures and scripts are read byte for byte.
 * text=auto eol=lf

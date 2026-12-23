@@ -10,11 +10,11 @@ import (
 	"time"
 )
 
-// An invite token lets a host join: whoever shows it gets that repository's
-// jobs, secrets included. So a token is made per invite, ends after an hour
-// and admits one host unless the invite says otherwise. The controller keeps
+// An invite token lets a host join: whoever shows it gets the working trees
+// and commands of the runs placed there. So a token is made per invite, ends after an hour
+// and admits one host unless the invite says otherwise. The hub keeps
 // only its hash, one file per token: `pumasi invite` (another process) adds
-// files, the running controller spends them.
+// files, the running hub spends them.
 type invite struct {
 	Expires time.Time `json:"expires"`
 	Uses    int       `json:"uses"`           // hosts it still admits
@@ -41,7 +41,7 @@ func writeInvite(path string, i invite) error {
 }
 
 // NewToken makes a token that admits uses hosts within ttl. With a name it
-// admits only a host of that name: the controller vouching for a host of its
+// admits only a host of that name: the hub vouching for a host of its
 // own config.
 func NewToken(dir, name string, uses int, ttl time.Duration) (string, error) {
 	if uses < 1 || ttl <= 0 {
@@ -76,7 +76,7 @@ func checkToken(dir, token, name string, spend bool, now time.Time) (ok bool, bo
 	var i invite
 	b, err := os.ReadFile(path)
 	if err != nil || json.Unmarshal(b, &i) != nil {
-		return false, "", "the controller does not know this token (a token admits one host unless `pumasi invite --uses N` said more)"
+		return false, "", "the hub does not know this token (a token admits one host unless `pumasi invite --uses N` said more)"
 	}
 	switch {
 	case !now.Before(i.Expires):
@@ -94,7 +94,7 @@ func checkToken(dir, token, name string, spend bool, now time.Time) (ok bool, bo
 			err = writeInvite(path, i)
 		}
 		if err != nil {
-			return false, "", "the controller could not record the token's use: " + err.Error()
+			return false, "", "the hub could not record the token's use: " + err.Error()
 		}
 	}
 	return true, i.Name, ""

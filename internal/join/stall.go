@@ -10,7 +10,7 @@ import (
 
 // Watchdog notices when this process did not get to run: a host so loaded
 // that the agent stalls, or a machine that slept. Either one makes the
-// controller's pings go unanswered, and "keepalive timeout" alone sends the
+// hub's pings go unanswered, and "keepalive timeout" alone sends the
 // operator looking at the network.
 type Watchdog struct {
 	Log *slog.Logger

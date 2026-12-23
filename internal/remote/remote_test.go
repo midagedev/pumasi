@@ -3,6 +3,7 @@
 package remote
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -28,7 +30,11 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Parallel()
-	h := &Host{Root: t.TempDir(), Slots: 2, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	return rigFor(t, &Host{Root: t.TempDir(), Slots: 2, OpenHome: true})
+}
+
+func rigFor(t *testing.T, h *Host) *rig {
+	h.Log = slog.New(slog.DiscardHandler)
 	srv := httptest.NewServer(h.Handler())
 	t.Cleanup(srv.Close)
 	return &rig{t: t, state: t.TempDir(), host: h, c: &Client{HTTP: srv.Client(), Base: srv.URL}}
@@ -54,7 +60,7 @@ func repo(t *testing.T) string {
 
 func (r *rig) start(dir string, argv ...string) Started {
 	r.t.Helper()
-	s, err := Take(context.Background(), dir, r.state)
+	s, err := Take(context.Background(), dir, r.state, nil)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -138,7 +144,7 @@ func TestSendsOnlyWhatChanged(t *testing.T) {
 	r, dir := newRig(t), repo(t)
 	sh(t, dir, `dd if=/dev/urandom of=big bs=1024 count=2048 2>/dev/null; git add big`)
 	send := func() int64 {
-		s, err := Take(context.Background(), dir, r.state)
+		s, err := Take(context.Background(), dir, r.state, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -176,7 +182,7 @@ func TestWorktreesShareAndDoNotCollide(t *testing.T) {
 	if a.Slot == b.Slot {
 		t.Fatalf("both in slot %d", a.Slot)
 	}
-	s, _ := Take(context.Background(), dir, r.state)
+	s, _ := Take(context.Background(), dir, r.state, nil)
 	_, err := r.c.Start(context.Background(), StartRequest{Repo: s.Repo, Worktree: s.Worktree, Commit: s.Commit, Argv: []string{"true"}})
 	var no *Refused
 	if !errors.As(err, &no) || no.Code != http.StatusConflict {
@@ -195,7 +201,7 @@ func TestCancelEndsEveryProcess(t *testing.T) {
 	mark := filepath.Join(t.TempDir(), "mark")
 	st := r.start(dir, "/bin/sh", "-c", `(sleep 1; echo alive >`+mark+`) & sleep 30`)
 	time.Sleep(200 * time.Millisecond)
-	if err := r.c.Cancel(context.Background(), st.ID); err != nil {
+	if err := r.c.Stop(context.Background(), st.ID); err != nil {
 		t.Fatal(err)
 	}
 	if code, _, _ := r.follow(st.ID); code != 143 {
@@ -216,7 +222,7 @@ func TestARunOutlivesTheHostProcessAndTheConnection(t *testing.T) {
 	r, dir := newRig(t), repo(t)
 	st := r.start(dir, "/bin/sh", "-c", `for i in 1 2 3 4 5 6 7 8; do echo $i; sleep 0.2; done; exit 3`)
 	// Another process with the same directory, which breaks off every answer after 300 ms.
-	h2 := &Host{Root: r.host.Root, Slots: 2, Log: r.host.Log}
+	h2 := &Host{Root: r.host.Root, Slots: 2, OpenHome: true, Log: r.host.Log}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		ctx, cancel := context.WithTimeout(req.Context(), 300*time.Millisecond)
 		defer cancel()
@@ -237,7 +243,7 @@ func TestRefusesWhatItCannotSend(t *testing.T) {
 	lfs := repo(t)
 	sh(t, lfs, `echo '*.bin filter=lfs' >.gitattributes; echo x >f.bin`)
 	for _, dir := range []string{sub, lfs} {
-		if _, err := Take(context.Background(), dir, r.state); !errors.Is(err, ErrIncomplete) {
+		if _, err := Take(context.Background(), dir, r.state, nil); !errors.Is(err, ErrIncomplete) {
 			t.Errorf("%s: %v", dir, err)
 		}
 	}
@@ -258,7 +264,7 @@ func TestManyAtOnceKeepTheirTrees(t *testing.T) {
 		sh(t, wt, `echo `+name+` >a`)
 		wg.Go(func() {
 			for range 3 {
-				s, err := Take(context.Background(), wt, r.state)
+				s, err := Take(context.Background(), wt, r.state, nil)
 				if err == nil {
 					_, err = r.c.Send(context.Background(), s)
 				}
@@ -277,4 +283,173 @@ func TestManyAtOnceKeepTheirTrees(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestSendsNamedIgnoredFilesAndBringsFilesBack(t *testing.T) {
+	r, dir := newRig(t), repo(t)
+	sh(t, dir, `mkdir out; echo k=v >out/env; echo no >out/other`)
+	s, err := Take(context.Background(), dir, r.state, []string{"out/env"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.c.Send(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	st, err := r.c.Start(context.Background(), StartRequest{Repo: s.Repo, Worktree: s.Worktree, Commit: s.Commit, Dir: "sub",
+		Argv: []string{"sh", "-c", "ls ../out; echo changed >../a; echo 1 >'r 1'; echo 2 >r2; exit 4"}, Get: []string{"a", "sub/r*", "none", "$(touch pwned)"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, out, _ := r.follow(st.ID); code != 4 || out != "env\n" {
+		t.Errorf("code %d, out %q", code, out)
+	}
+	names, err := r.c.Files(context.Background(), st.ID, dir)
+	if err != nil || strings.Join(names, ",") != "a,sub/r 1,sub/r2" {
+		t.Errorf("brought %v: %v", names, err)
+	}
+	if got := sh(t, dir, `cat a "sub/r 1" sub/r2`); got != "changed\n1\n2\n" {
+		t.Errorf("got %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(r.host.slot(s.Repo, st.Slot), "pwned")); err == nil {
+		t.Error("a --get path was executed")
+	}
+	if _, err := Take(context.Background(), dir, r.state, []string{"../x"}); err == nil {
+		t.Error("--with took a path outside the tree")
+	}
+}
+
+func TestUnpackStaysInside(t *testing.T) {
+	t.Parallel()
+	outside, dir := t.TempDir(), t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"../x", "/x", "link/x"} {
+		var b bytes.Buffer
+		w := tar.NewWriter(&b)
+		_ = w.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: 1, Typeflag: tar.TypeReg})
+		_, _ = w.Write([]byte("x"))
+		w.Close()
+		if _, err := unpack(&b, dir); err == nil {
+			t.Errorf("%s was unpacked", name)
+		}
+	}
+	if es, _ := os.ReadDir(outside); len(es) > 0 {
+		t.Error("something was written outside")
+	}
+}
+
+func TestRecordsWhatARunUsed(t *testing.T) {
+	r, dir := newRig(t), repo(t)
+	st := r.start(dir, "/bin/sh", "-c", `i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; exit 2`)
+	r.follow(st.ID)
+	var run Run
+	for i := 0; i < 100 && run.EndedAt == nil; i++ {
+		time.Sleep(20 * time.Millisecond)
+		run = r.host.State().Runs[0]
+	}
+	if run.ID != st.ID || run.Exit == nil || *run.Exit != 2 || run.CPUSec < 0.02 || run.MemPeak < 500<<10 {
+		t.Errorf("%+v", run)
+	}
+	// The next process of the host knows it too.
+	h2 := &Host{Root: r.host.Root, Slots: 2, OpenHome: true, Log: r.host.Log}
+	h2.init()
+	if s := h2.State(); len(s.Runs) != 1 || s.Runs[0].Exit == nil {
+		t.Errorf("after a restart: %+v", s.Runs)
+	}
+}
+
+func TestARunWhoseShellWasKilledIsLost(t *testing.T) {
+	r, dir := newRig(t), repo(t)
+	st := r.start(dir, "sleep", "30")
+	run, _ := r.host.run(st.ID)
+	_ = syscall.Kill(-run.Pid, syscall.SIGKILL)
+	if _, err := r.c.Follow(context.Background(), st.ID, io.Discard, io.Discard, func(error) {}); !errors.Is(err, ErrLost) {
+		t.Errorf("%v", err)
+	}
+	if again := r.start(dir, "true"); again.Slot != st.Slot {
+		t.Error("the checkout is still held")
+	} else {
+		r.follow(again.ID)
+	}
+}
+
+func TestSweepDropsTheCheckoutUnusedForLongest(t *testing.T) {
+	r, dir := newRig(t), repo(t)
+	other := filepath.Join(t.TempDir(), "wt")
+	sh(t, dir, `git worktree add -q `+other)
+	fill := "mkdir -p out; dd if=/dev/zero of=out/x bs=1024 count=2048 2>/dev/null; sleep 1"
+	a, b := r.start(dir, "sh", "-c", fill), r.start(other, "sh", "-c", fill)
+	r.follow(a.ID)
+	r.follow(b.ID)
+	repo := r.host.State().Runs[0].Repo
+	for n := 1; n <= 2; n++ {
+		r.host.measureSlot(r.host.slot(repo, n))
+	}
+	r.host.DiskCap = 3 << 20
+	busy := r.start(dir, "sleep", "30") // the older one, now in use and newest
+	r.host.Sweep(context.Background())
+	left := r.host.slots()
+	if len(left) != 1 || left[0].n != busy.Slot || left[0].Bytes < 2<<20 {
+		t.Errorf("left: %+v", left)
+	}
+	if _, err := os.Stat(r.host.slot(repo, b.Slot)); err == nil {
+		t.Error("its files are still there")
+	}
+	r.host.StopAll()
+	// Both numbers work again.
+	if st, code, out := r.run(other, "cat a"); code != 0 || out != "one\n" {
+		t.Errorf("%+v %d %q", st, code, out)
+	}
+	s1, s2 := r.start(dir, "true"), r.start(other, "true")
+	r.follow(s1.ID)
+	r.follow(s2.ID)
+}
+
+func TestObjectsOfOldSnapshotsAreDropped(t *testing.T) {
+	r, dir := newRig(t), repo(t)
+	const packsMax = 6
+	r.host.packsMax = packsMax
+	var first *Snapshot
+	for i := range packsMax + 1 {
+		sh(t, dir, "echo "+strings.Repeat("x", i+1)+" >a")
+		s, err := Take(context.Background(), dir, r.state, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first == nil {
+			first = s
+		}
+		if _, err := r.c.Send(context.Background(), s); err != nil {
+			t.Fatal(err)
+		}
+		if i > 0 && i < packsMax {
+			continue // sent, and never run
+		}
+		st, err := r.c.Start(context.Background(), StartRequest{Repo: s.Repo, Worktree: s.Worktree, Commit: s.Commit, Argv: []string{"true"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.follow(st.ID)
+	}
+	r.host.Sweep(context.Background())
+	if packs, _ := filepath.Glob(filepath.Join(r.host.bare(first.Repo), "objects/pack/*.pack")); len(packs) != 1 {
+		t.Errorf("%d packs", len(packs))
+	}
+	if _, err := git(context.Background(), r.host.bare(first.Repo), nil, nil, "cat-file", "-e", first.Commit); err == nil {
+		t.Error("the first snapshot is still there")
+	}
+	if _, code, out := r.run(dir, "cat a"); code != 0 || len(out) != packsMax+2 {
+		t.Errorf("after gc: %d %q", code, out)
+	}
+}
+
+func TestTheProjectMayDropObjectsASnapshotBorrowed(t *testing.T) {
+	r, dir := newRig(t), repo(t)
+	sh(t, dir, `mkdir -p d/e; echo borrowed >d/e/f; git add -A; git write-tree`)
+	r.run(dir, "true")
+	sh(t, dir, `git rm -rq --cached d; rm -r d; git prune --expire=now; echo two >a`)
+	if _, code, out := r.run(dir, "cat a; ls"); code != 0 || out != "two\na\nb\nsub\n" {
+		t.Errorf("code %d, %q", code, out)
+	}
 }

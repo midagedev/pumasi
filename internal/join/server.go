@@ -25,10 +25,7 @@ import (
 //go:embed join.sh
 var joinScript string
 
-//go:embed join.ps1
-var joinScriptWindows string
-
-// Member is a host that joined, as the controller remembers it across restarts.
+// Member is a host that joined, as the hub remembers it across restarts.
 type Member struct {
 	ID         string    `json:"id"`
 	Name       string    `json:"name"`
@@ -42,7 +39,7 @@ type Member struct {
 
 func membersPath(dir string) string { return filepath.Join(dir, "hosts.json") }
 
-// ReadMembers lists the hosts that joined the controller keeping its state in dir.
+// ReadMembers lists the hosts that joined the hub keeping its state in dir.
 func ReadMembers(dir string) []Member {
 	var ms []Member
 	if b, err := os.ReadFile(membersPath(dir)); err == nil {
@@ -51,13 +48,10 @@ func ReadMembers(dir string) []Member {
 	return ms
 }
 
-// Server is the controller's side: the listener hosts connect to.
+// Server is the hub's side: the listener hosts connect to.
 type Server struct {
-	Dir  string // the controller's state directory: key pair, token, members
-	Dist string // holds pumasi-<os>-<arch>[.exe], handed to hosts
-	// Reserved reports a name only the controller itself may give to a host (a
-	// host of its config): a token made for that name admits it, no other does.
-	Reserved func(name string) bool
+	Dir  string // the hub's state directory: key pair, token, members
+	Dist string // holds pumasi-<os>-<arch>, handed to hosts
 	// Changed is called after a host joined, left, connected or dropped.
 	Changed func()
 	Log     *slog.Logger
@@ -80,7 +74,7 @@ type versionOf struct {
 // NewServer loads the members of dir. It does not listen yet.
 func NewServer(dir, dist string, log *slog.Logger) *Server {
 	return &Server{Dir: dir, Dist: dist, Log: log, members: ReadMembers(dir), peers: map[string]*Peer{},
-		version: map[string]versionOf{}, Reserved: func(string) bool { return false }, Changed: func() {}}
+		version: map[string]versionOf{}, Changed: func() {}}
 }
 
 // Listen starts answering hosts on addr and returns the address it bound.
@@ -98,7 +92,6 @@ func (s *Server) Listen(addr string) (net.Addr, error) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /join.sh", s.script(joinScript, "text/x-shellscript"))
-	mux.HandleFunc("GET /join.ps1", s.script(joinScriptWindows, "text/plain; charset=utf-8"))
 	mux.HandleFunc("GET /dl/{file}", s.download)
 	mux.HandleFunc("POST /v1/join", s.register)
 	mux.HandleFunc("POST /v1/leave", s.leave)
@@ -132,7 +125,7 @@ func (s *Server) Close() {
 		_ = srv.Close()
 	}
 	for _, p := range peers {
-		p.drop(nil, "controller stopped")
+		p.drop(nil, "hub stopped")
 	}
 }
 
@@ -204,12 +197,12 @@ func (s *Server) script(text, contentType string) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", contentType)
-		// r.Host is the address this host reached the controller at; it keeps using it.
-		_, _ = strings.NewReplacer("{{controller}}", r.Host, "{{pin}}", s.id.Pin).WriteString(w, text)
+		// r.Host is the address this host reached the hub at; it keeps using it.
+		_, _ = strings.NewReplacer("{{hub}}", r.Host, "{{pin}}", s.id.Pin).WriteString(w, text)
 	}
 }
 
-// download serves /dl/pumasi-<os>-<arch>[.exe] and the same name with .sha256.
+// download serves /dl/pumasi-<os>-<arch> and the same name with .sha256.
 func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	file, sum := strings.CutSuffix(r.PathValue("file"), ".sha256")
 	goos, arch, ok := splitDist(file)
@@ -231,14 +224,14 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 
 // splitDist reads the system out of a dist file name.
 func splitDist(file string) (goos, arch string, ok bool) {
-	m := distRE.FindStringSubmatch(strings.TrimSuffix(file, ".exe"))
+	m := distRE.FindStringSubmatch(file)
 	if m == nil || DistName(m[1], m[2]) != file {
 		return "", "", false
 	}
 	return m[1], m[2], true
 }
 
-// wanted is the build the controller hands to hosts of a system ("" = it has none).
+// wanted is the build the hub hands to hosts of a system ("" = it has none).
 func (s *Server) wanted(goos, arch string) string {
 	name := DistName(goos, arch)
 	if name == "" {
@@ -262,7 +255,7 @@ func (s *Server) wanted(goos, arch string) string {
 	return v.sha
 }
 
-// Names end up in runner names and container names (the same rule as the config's).
+// Names are typed at a prompt and shown in a table.
 var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 var idRE = regexp.MustCompile(`^[0-9a-f]{16,64}$`)
 
@@ -294,17 +287,13 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	byToken, bound, why := checkToken(s.Dir, reg.Token, reg.Name, false, time.Now())
 	if !byToken && !bySecret {
 		if why == "" {
-			why = "this host is not known to the controller"
+			why = "this host is not known to the hub"
 		}
 		http.Error(w, why, http.StatusUnauthorized)
 		return
 	}
-	// A token made for this name is the controller's own word for the host.
+	// A token made for this name says the machine that had it is this one now.
 	vouched := byToken && bound == reg.Name
-	if s.Reserved(reg.Name) && !vouched {
-		http.Error(w, fmt.Sprintf("name %s is a host of the controller's pumasi.yaml; pass --name", reg.Name), http.StatusConflict)
-		return
-	}
 	from, _, _ := net.SplitHostPort(r.RemoteAddr)
 	s.mu.Lock()
 	var replaced []string
@@ -348,7 +337,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	err := s.save()
 	s.mu.Unlock()
 	if err != nil {
-		http.Error(w, "the controller could not save the host: "+err.Error(), http.StatusInternalServerError)
+		http.Error(w, "the hub could not save the host: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	s.Changed()
@@ -362,7 +351,7 @@ func (s *Server) leave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if m, ok := s.member(reg.ID); !ok || !same(hashSecret(reg.Secret), m.SecretHash) {
-		http.Error(w, "this host is not known to the controller", http.StatusUnauthorized)
+		http.Error(w, "this host is not known to the hub", http.StatusUnauthorized)
 		return
 	}
 	s.Forget(reg.ID)
@@ -373,7 +362,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	id := r.Header.Get(hdrID)
 	m, ok := s.member(id)
 	if !ok || !same(hashSecret(r.Header.Get(hdrSecret)), m.SecretHash) {
-		http.Error(w, "this host is not known to the controller; run the invite line again (`pumasi invite`)", http.StatusUnauthorized)
+		http.Error(w, "this host is not known to the hub; run the invite line again (`pumasi invite`)", http.StatusUnauthorized)
 		return
 	}
 	version, stay := r.Header.Get(hdrVersion), r.Header.Get(hdrStay)
@@ -383,7 +372,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 	}
 	if want := s.wanted(goos, r.Header.Get(hdrArch)); want != "" && want != version && stay == "" {
 		w.Header().Set(hdrVersion, want)
-		http.Error(w, "the controller serves another build", http.StatusUpgradeRequired)
+		http.Error(w, "the hub serves another build", http.StatusUpgradeRequired)
 		return
 	}
 	hj, ok := w.(http.Hijacker)
@@ -401,7 +390,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wc := watch(conn, buf.Reader)
-	// The host serves HTTP, so the controller is the side that opens streams.
+	// The host serves HTTP, so the hub is the side that opens streams.
 	sess, err := yamux.Client(wc, muxConfig())
 	if err != nil {
 		conn.Close()
@@ -505,7 +494,7 @@ type Link struct {
 	Connected bool
 	Since     time.Time // connected since
 	Version   string    // the host's build
-	Stay      string    // why the host could not switch to the controller's build
+	Stay      string    // why the host could not switch to the hub's build
 	Why       string    // why the last session ended
 	DroppedAt time.Time
 }

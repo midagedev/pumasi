@@ -1,15 +1,15 @@
 #!/bin/sh
-# Served by a pumasi controller. Fetches the controller's build for this
+# Served by a pumasi hub. Fetches the hub's build for this
 # machine and joins this host to it. Everything it puts here:
 #   ~/.local/bin/pumasi, ~/.cache/pumasi/, and a service that runs the agent.
 set -eu
 
 main() {
-  controller='{{controller}}'
+  hub='{{hub}}'
   pin='{{pin}}'
   if [ -z "${PUMASI_TOKEN:-}" ]; then
     echo "usage: ... | PUMASI_TOKEN=<token> sh -s -- [--name NAME] [--cpus N] [--mem 6G] [--desktop|--server]" >&2
-    echo "(\`pumasi invite\` on the controller prints the whole line)" >&2
+    echo "(\`pumasi invite\` on the hub prints the whole line)" >&2
     exit 2
   fi
   case "$(uname -s)/$(uname -m)" in
@@ -18,7 +18,7 @@ main() {
     Darwin/arm64) build=darwin-arm64 ;;
     Darwin/x86_64) build=darwin-amd64 ;;
     *)
-      echo "pumasi: this is $(uname -s)/$(uname -m); Linux and macOS on x86_64 or arm64 can join with this line (Windows has its own, see \`pumasi invite\`)" >&2
+      echo "pumasi: this is $(uname -s)/$(uname -m); Linux and macOS on x86_64 or arm64 can join with this line (on Windows, inside WSL)" >&2
       exit 1
       ;;
   esac
@@ -29,7 +29,7 @@ main() {
   fi
   bin=$HOME/.local/bin/pumasi
   mkdir -p "$HOME/.local/bin"
-  get() { curl -fsSk --pinnedpubkey "$pin" "https://$controller$1"; }
+  get() { curl -fsSk --pinnedpubkey "$pin" "https://$hub$1"; }
   get "/dl/pumasi-$build" > "$bin.new"
   want=$(get "/dl/pumasi-$build.sha256")
   if [ "$(sum "$bin.new")" != "$want" ]; then
@@ -40,7 +40,7 @@ main() {
   chmod +x "$bin.new"
   mv "$bin.new" "$bin"
   # The token stays in the environment: an argument would show in ps.
-  exec "$bin" join "$@" "$controller" "$pin"
+  exec "$bin" join "$@" "$hub" "$pin"
 }
 
 main "$@"

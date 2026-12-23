@@ -16,9 +16,9 @@ import (
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
-// controller starts a listener on loopback and returns it with a host config
+// hub starts a listener on loopback and returns it with a host config
 // that points at it (not yet registered).
-func controller(t *testing.T) (*Server, HostConfig, string) {
+func hub(t *testing.T) (*Server, HostConfig, string) {
 	t.Helper()
 	dir := t.TempDir()
 	s := NewServer(dir, t.TempDir(), quiet)
@@ -29,7 +29,7 @@ func controller(t *testing.T) (*Server, HostConfig, string) {
 	t.Cleanup(s.Close)
 	token, _ := NewToken(dir, "", 100, time.Hour) // most tests register more than once
 	id, secret := NewHostID()
-	return s, HostConfig{Controller: addr.String(), Pin: s.id.Pin, ID: id, Secret: secret,
+	return s, HostConfig{Hub: addr.String(), Pin: s.id.Pin, ID: id, Secret: secret,
 		Name: "desk1", Kind: "desktop", CPUs: 6, Mem: 9 << 30}, token
 }
 
@@ -80,7 +80,7 @@ func eventually(t *testing.T, what string, ok func() bool) {
 }
 
 func TestHostJoinsAndTheControllerCallsItOverTheSession(t *testing.T) {
-	s, hc, token := controller(t)
+	s, hc, token := hub(t)
 	changed := make(chan struct{}, 16)
 	s.Changed = func() { changed <- struct{}{} }
 	if err := hc.Register(context.Background(), token, false); err != nil {
@@ -103,7 +103,7 @@ func TestHostJoinsAndTheControllerCallsItOverTheSession(t *testing.T) {
 		t.Fatalf("over the session: %q %v", got, err)
 	}
 
-	// The host goes away: the controller names why, and calls fail with that reason.
+	// The host goes away: the hub names why, and calls fail with that reason.
 	stop()
 	eventually(t, "drop noticed", func() bool { return !p.Link().Connected })
 	if why := p.Link().Why; why != "agent exited" {
@@ -124,7 +124,7 @@ func TestHostJoinsAndTheControllerCallsItOverTheSession(t *testing.T) {
 }
 
 func TestControllerRestartHostDialsAgain(t *testing.T) {
-	s, hc, token := controller(t)
+	s, hc, token := hub(t)
 	if err := hc.Register(context.Background(), token, false); err != nil {
 		t.Fatal(err)
 	}
@@ -138,11 +138,11 @@ func TestControllerRestartHostDialsAgain(t *testing.T) {
 	waitUp(t, s.Peer(hc.ID))
 	s.Close()
 
-	// A new controller on the same state directory and port knows the host.
+	// A new hub on the same state directory and port knows the host.
 	s2 := NewServer(s.Dir, s.Dist, quiet)
 	var err error
 	for end := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if _, err = s2.Listen(hc.Controller); err == nil || time.Now().After(end) {
+		if _, err = s2.Listen(hc.Hub); err == nil || time.Now().After(end) {
 			break
 		}
 	}
@@ -154,18 +154,18 @@ func TestControllerRestartHostDialsAgain(t *testing.T) {
 	if got, err := get(t, s2.Peer(hc.ID)); err != nil || got != "hello from desk1" {
 		t.Fatalf("%q %v", got, err)
 	}
-	if len(states) == 0 || states[0] != "the controller closed the connection" {
+	if len(states) == 0 || states[0] != "the hub closed the connection" {
 		t.Fatalf("the host saw %q", states)
 	}
 }
 
 func TestRefusalsSayWhy(t *testing.T) {
-	s, hc, token := controller(t)
+	s, hc, token := hub(t)
 	ctx := context.Background()
 
 	var ref *Refused
 	err := hc.Register(ctx, "not-the-token", true)
-	if !errors.As(err, &ref) || ref.Code != http.StatusUnauthorized || !strings.HasPrefix(ref.Why, "the controller does not know this token") {
+	if !errors.As(err, &ref) || ref.Code != http.StatusUnauthorized || !strings.HasPrefix(ref.Why, "the hub does not know this token") {
 		t.Fatalf("wrong token: %v", err)
 	}
 
@@ -196,17 +196,12 @@ func TestRefusalsSayWhy(t *testing.T) {
 	if !errors.As(err, &ref) || ref.Code != http.StatusConflict || !strings.Contains(ref.Why, "name desk1 is taken by another host") {
 		t.Fatalf("name conflict: %v", err)
 	}
-	s.Reserved = func(n string) bool { return n == "server1" }
-	other.Name = "server1"
-	if err := other.Register(ctx, token, false); !errors.As(err, &ref) || !strings.Contains(ref.Why, "pumasi.yaml") {
-		t.Fatalf("reserved name: %v", err)
-	}
 	other.Name = "bad name;rm"
 	if err := other.Register(ctx, token, false); !errors.As(err, &ref) || ref.Code != http.StatusBadRequest {
 		t.Fatalf("bad name: %v", err)
 	}
 
-	// A host the controller does not know gets no session, and is told what to do.
+	// A host the hub does not know gets no session, and is told what to do.
 	stranger := &Host{Config: other, Log: quiet}
 	if up, why := stranger.connect(ctx); up || !strings.Contains(why, "run the invite line again") {
 		t.Fatalf("stranger: %v %q", up, why)
@@ -215,7 +210,7 @@ func TestRefusalsSayWhy(t *testing.T) {
 
 // A token admits one host within its time, and a host that joined needs none.
 func TestTokenAdmitsOneHostWithinItsTime(t *testing.T) {
-	s, hc, _ := controller(t)
+	s, hc, _ := hub(t)
 	ctx := context.Background()
 	token, err := NewToken(s.Dir, "", 1, time.Hour)
 	if err != nil {
@@ -256,17 +251,12 @@ func TestTokenAdmitsOneHostWithinItsTime(t *testing.T) {
 	}
 }
 
-// The controller's own token for a host of its config: it admits that name
-// only, takes a reserved name, and replaces the member that had it.
+// A token for one name admits that name only, and replaces the member that had it.
 func TestTokenForOneName(t *testing.T) {
-	s, hc, any := controller(t)
+	s, hc, _ := hub(t)
 	ctx := context.Background()
-	s.Reserved = func(n string) bool { return n == "server1" }
 	hc.Name = "server1"
 	var ref *Refused
-	if err := hc.Register(ctx, any, false); !errors.As(err, &ref) || ref.Code != http.StatusConflict {
-		t.Fatalf("an invite taking a name of the config: %v", err)
-	}
 	bound, _ := NewToken(s.Dir, "server1", 1, time.Hour)
 	other := hc
 	other.Name = "desk9"
@@ -290,10 +280,10 @@ func TestTokenForOneName(t *testing.T) {
 
 // The Host header ends up in the script: only an address gets one.
 func TestScriptRefusesAHostHeaderThatIsNotAnAddress(t *testing.T) {
-	_, hc, _ := controller(t)
+	_, hc, _ := hub(t)
 	c := hc.client()
 	for host, want := range map[string]int{"10.0.0.5:7411": 200, "ctl.example.com": 200, "[fe80::1]:7411": 200, "x'; rm -rf ~; '": 400, "a b": 400} {
-		req, _ := http.NewRequest(http.MethodGet, "https://"+hc.Controller+"/join.sh", nil)
+		req, _ := http.NewRequest(http.MethodGet, "https://"+hc.Hub+"/join.sh", nil)
 		req.Host = host
 		resp, err := c.Do(req)
 		if err != nil {
@@ -307,7 +297,7 @@ func TestScriptRefusesAHostHeaderThatIsNotAnAddress(t *testing.T) {
 }
 
 func TestLeaveForgetsTheHost(t *testing.T) {
-	s, hc, token := controller(t)
+	s, hc, token := hub(t)
 	ctx := context.Background()
 	if err := hc.Register(ctx, token, false); err != nil {
 		t.Fatal(err)
@@ -328,9 +318,9 @@ func TestLeaveForgetsTheHost(t *testing.T) {
 }
 
 func TestAnotherBuildSwitchesOrSaysWhyNot(t *testing.T) {
-	s, hc, token := controller(t)
+	s, hc, token := hub(t)
 	ctx := context.Background()
-	if err := os.WriteFile(filepath.Join(s.Dist, "pumasi-linux-amd64"), []byte("the controller's build"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(s.Dist, "pumasi-linux-amd64"), []byte("the hub's build"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	want := FileVersion(filepath.Join(s.Dist, "pumasi-linux-amd64"))
@@ -350,13 +340,13 @@ func TestAnotherBuildSwitchesOrSaysWhyNot(t *testing.T) {
 	}
 	stop := run(t, h)
 	waitUp(t, p)
-	if ln := p.Link(); ln.Version != want || ln.Stay != "" || got.String() != "the controller's build" {
+	if ln := p.Link(); ln.Version != want || ln.Stay != "" || got.String() != "the hub's build" {
 		t.Fatalf("link %+v, downloaded %q", ln, got.String())
 	}
 	stop()
 	eventually(t, "drop", func() bool { return !p.Link().Connected })
 
-	// It cannot switch: it stays on its build, connected, and the controller knows why.
+	// It cannot switch: it stays on its build, connected, and the hub knows why.
 	h = &Host{Config: hc, Version: "old", Arch: "amd64"}
 	h.Upgrade = func(context.Context, string) (string, error) { return "", errors.New("disk full") }
 	run(t, h)
@@ -364,19 +354,19 @@ func TestAnotherBuildSwitchesOrSaysWhyNot(t *testing.T) {
 	if ln := p.Link(); ln.Version != "old" || !strings.Contains(ln.Stay, "disk full") {
 		t.Fatalf("link %+v", ln)
 	}
-	// A host of an arch the controller has no build for is left alone.
+	// A host of an arch the hub has no build for is left alone.
 	if s.wanted("linux", "arm64") != "" {
 		t.Fatal("no arm64 build, yet a version is wanted")
 	}
 }
 
 func TestScriptAndDownloads(t *testing.T) {
-	s, hc, _ := controller(t)
+	s, hc, _ := hub(t)
 	if err := os.WriteFile(filepath.Join(s.Dist, "pumasi-linux-arm64"), []byte("bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	fetch := func(path string) (int, string) {
-		resp, err := hc.client().Get("https://" + hc.Controller + path)
+		resp, err := hc.client().Get("https://" + hc.Hub + path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -385,7 +375,7 @@ func TestScriptAndDownloads(t *testing.T) {
 		return resp.StatusCode, string(b)
 	}
 	code, script := fetch("/join.sh")
-	if code != 200 || !strings.Contains(script, "controller='"+hc.Controller+"'") || !strings.Contains(script, "pin='"+hc.Pin+"'") {
+	if code != 200 || !strings.Contains(script, "hub='"+hc.Hub+"'") || !strings.Contains(script, "pin='"+hc.Pin+"'") {
 		t.Fatalf("script %d:\n%s", code, script)
 	}
 	if code, body := fetch("/dl/pumasi-linux-arm64"); code != 200 || body != "bin" {
@@ -402,7 +392,7 @@ func TestScriptAndDownloads(t *testing.T) {
 	}
 
 	// Every system asks for its own build under its own name.
-	for _, name := range []string{"pumasi-darwin-arm64", "pumasi-windows-amd64.exe"} {
+	for _, name := range []string{"pumasi-darwin-arm64", "pumasi-darwin-amd64"} {
 		if err := os.WriteFile(filepath.Join(s.Dist, name), []byte(name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -412,11 +402,6 @@ func TestScriptAndDownloads(t *testing.T) {
 		if code, body := fetch("/dl/" + name + ".sha256"); code != 200 || strings.TrimSpace(body) != FileVersion(filepath.Join(s.Dist, name)) {
 			t.Fatalf("%s.sha256: %d %q", name, code, body)
 		}
-	}
-	code, ps := fetch("/join.ps1")
-	if code != 200 || !strings.Contains(ps, "$controller = '"+hc.Controller+"'") || !strings.Contains(ps, "$pin = '"+hc.Pin+"'") ||
-		!strings.Contains(ps, "pumasi-windows-amd64.exe") {
-		t.Fatalf("ps1 %d:\n%s", code, ps)
 	}
 	for _, build := range []string{"linux-amd64", "linux-arm64", "darwin-arm64", "darwin-amd64"} {
 		if !strings.Contains(script, "build="+build+" ;;") {
@@ -428,7 +413,7 @@ func TestScriptAndDownloads(t *testing.T) {
 func TestDistName(t *testing.T) {
 	for in, want := range map[[2]string]string{
 		{"linux", "amd64"}: "pumasi-linux-amd64", {"darwin", "arm64"}: "pumasi-darwin-arm64",
-		{"windows", "amd64"}: "pumasi-windows-amd64.exe", {"plan9", "amd64"}: "", {"linux", "../x"}: "", {"", "amd64"}: "",
+		{"windows", "amd64"}: "", {"plan9", "amd64"}: "", {"linux", "../x"}: "", {"", "amd64"}: "",
 	} {
 		if got := DistName(in[0], in[1]); got != want {
 			t.Errorf("DistName(%q, %q) = %q, want %q", in[0], in[1], got, want)
@@ -438,7 +423,7 @@ func TestDistName(t *testing.T) {
 
 // A darwin host must not be handed the linux build of the same arch.
 func TestBuildIsMatchedPerSystem(t *testing.T) {
-	s, hc, token := controller(t)
+	s, hc, token := hub(t)
 	ctx := context.Background()
 	for _, name := range []string{"pumasi-linux-arm64", "pumasi-darwin-arm64"} {
 		if err := os.WriteFile(filepath.Join(s.Dist, name), []byte(name), 0o755); err != nil {
@@ -455,7 +440,7 @@ func TestBuildIsMatchedPerSystem(t *testing.T) {
 	stop := run(t, h)
 	waitUp(t, s.Peer(hc.ID))
 	if asked != "" {
-		t.Fatalf("a host on the controller's darwin build was told to switch to %s", asked)
+		t.Fatalf("a host on the hub's darwin build was told to switch to %s", asked)
 	}
 	stop()
 	eventually(t, "drop", func() bool { return !s.Peer(hc.ID).Link().Connected })
@@ -470,7 +455,7 @@ func TestBuildIsMatchedPerSystem(t *testing.T) {
 	}
 }
 
-// The controller reads a connection the host closed as "agent exited"; the
+// The hub reads a connection the host closed as "agent exited"; the
 // host that closed it for another reason says so when it is back.
 func TestHostSaysWhyItDialedAgain(t *testing.T) {
 	p := &Peer{up: make(chan struct{})}
@@ -479,7 +464,7 @@ func TestHostSaysWhyItDialedAgain(t *testing.T) {
 	if got := p.Link().Why; got != WhyKeepalive {
 		t.Fatalf("why = %q", got)
 	}
-	// A new agent process has nothing to say: the controller's reading stands.
+	// A new agent process has nothing to say: the hub's reading stands.
 	p = &Peer{up: make(chan struct{})}
 	p.why = WhyExited
 	p.attach(nil, "v", "", "", "")
@@ -489,14 +474,14 @@ func TestHostSaysWhyItDialedAgain(t *testing.T) {
 	// The host knows more about a timeout both sides saw.
 	p = &Peer{up: make(chan struct{})}
 	p.why = WhyKeepalive
-	p.attach(nil, "v", "", "the controller closed the connection (the host was asleep for 5m0s)", "the host was asleep for 5m0s")
+	p.attach(nil, "v", "", "the hub closed the connection (the host was asleep for 5m0s)", "the host was asleep for 5m0s")
 	if got := p.Link().Why; got != WhyKeepalive+" (the host was asleep for 5m0s)" {
 		t.Fatalf("why = %q", got)
 	}
-	// What the controller saw itself is not overwritten.
+	// What the hub saw itself is not overwritten.
 	p = &Peer{up: make(chan struct{})}
 	p.why = WhyKeepalive
-	p.attach(nil, "v", "", "the controller closed the connection", "")
+	p.attach(nil, "v", "", "the hub closed the connection", "")
 	if got := p.Link().Why; got != WhyKeepalive {
 		t.Fatalf("why = %q", got)
 	}
@@ -508,8 +493,8 @@ func TestCurlAcceptsThePinAndRejectsAnother(t *testing.T) {
 	if err != nil {
 		t.Skip("no curl")
 	}
-	_, hc, _ := controller(t)
-	url := "https://" + hc.Controller + "/join.sh"
+	_, hc, _ := hub(t)
+	url := "https://" + hc.Hub + "/join.sh"
 	out, err := exec.Command(curl, "-fsSk", "--pinnedpubkey", hc.Pin, url).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "pin='"+hc.Pin+"'") {
 		t.Fatalf("curl with the pin: %v\n%s", err, out)

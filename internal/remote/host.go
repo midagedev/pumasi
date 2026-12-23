@@ -3,6 +3,7 @@
 package remote
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,13 +15,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
-	"github.com/google/uuid"
+	"github.com/midagedev/pumasi/internal/meter"
 )
 
 // Host keeps the checkouts and runs the commands.
@@ -29,29 +32,55 @@ import (
 //	<Root>/<repo>/slot-<n>/      a checkout and whatever builds left in it
 //	<Root>/<repo>/slot-<n>.lock  locked by the shell of the run in it
 //	<Root>/<repo>/slot-<n>.json  slotState
-//	<Root>/runs/<id>/            run.json, out, err, exit
+//	<Root>/runs/<id>/            run.json, out, err, exit, files.tar
 //
 // A run is not tied to this process: its shell holds the slot's lock and
 // leaves the exit code in a file.
 type Host struct {
-	Root  string
-	Slots int // checkouts of one repository at once
-	Log   *slog.Logger
+	Root    string
+	Slots   int               // checkouts of one repository at once
+	DiskCap int64             // the most the checkouts may take (0 = only the disk's own limit)
+	Path    string            // PATH for commands ("" = this process's)
+	Env     map[string]string // more variables for commands (ToolVars of the shell it was joined in)
+	Nice    bool              // commands run behind everything else on the machine
+	Private string            // no command writes here, whatever else it may ("" = Root)
+	// OpenHome lets commands write anywhere in the user's home.
+	OpenHome bool
+	Log      *slog.Logger
 
-	mu    sync.Mutex // choosing a slot, and what writes to a bare repository's refs and worktrees
-	packs sync.Mutex // one repository is made at a time
+	mu    sync.Mutex   // choosing a slot, and what writes a bare repository's refs and worktrees
+	packs sync.RWMutex // held for writing while a repository is made or its unused objects are dropped
+
+	packsMax int // maxPacks, but in tests
+
+	once    sync.Once
+	confine confiner
+
+	live sync.Mutex // the fields below
+	runs map[string]*tracked
+	host State // the machine part
+	prev struct {
+		at   time.Time
+		usec uint64
+	}
+	usecs   map[string]uint64 // cpu time of running runs at prev.at
+	measure chan string       // slots whose size may have changed
+}
+
+// tracked is a run and how to find its processes. It is run.json.
+type tracked struct {
+	Run
+	Pid  int    `json:"pid"`
+	Lock string `json:"lock"`
+	// ours: this process started it, and will see how it ended.
+	ours bool
 }
 
 type slotState struct {
-	Worktree string    `json:"worktree"`
-	Commit   string    `json:"commit"`
-	UsedAt   time.Time `json:"usedAt"`
-}
-
-type runState struct {
-	Pid  int      `json:"pid"`
-	Argv []string `json:"argv"`
-	Lock string   `json:"lock"`
+	Worktrees []string  `json:"worktrees"` // the last one first
+	Commit    string    `json:"commit"`
+	UsedAt    time.Time `json:"usedAt"`
+	Bytes     int64     `json:"bytes,omitempty"`
 }
 
 var (
@@ -62,9 +91,37 @@ var (
 
 var errBusy = errors.New("every checkout of this repository is in use")
 
-// Handler serves /v1/run. Whoever reaches it runs commands as this user.
+func (h *Host) init() {
+	h.once.Do(func() {
+		h.runs, h.usecs, h.measure = map[string]*tracked{}, map[string]uint64{}, make(chan string, 64)
+		if h.Path == "" {
+			h.Path = os.Getenv("PATH")
+		}
+		h.packsMax = cmp.Or(h.packsMax, maxPacks)
+		h.confine = newConfiner(h)
+		dirs, _ := filepath.Glob(filepath.Join(h.Root, "runs", "r-*", "run.json"))
+		for _, p := range dirs {
+			if t, err := readJSON[tracked](p); err == nil {
+				h.runs[t.ID] = &t
+			}
+		}
+	})
+}
+
+// Unconfined says why commands may write anywhere in the user's home ("" = they may not).
+func (h *Host) Unconfined() string {
+	h.init()
+	return h.confine.why
+}
+
+// Handler serves /v1. Whoever reaches it runs commands as this user.
 func (h *Host) Handler() http.Handler {
+	h.init()
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/state", func(w http.ResponseWriter, r *http.Request) {
+		h.open()
+		answer(w, h.State(), nil)
+	})
 	mux.HandleFunc("GET /v1/run/tips", func(w http.ResponseWriter, r *http.Request) {
 		repo := r.URL.Query().Get("repo")
 		if !hexRE.MatchString(repo) {
@@ -88,8 +145,8 @@ func (h *Host) Handler() http.Handler {
 			return
 		}
 		if !hexRE.MatchString(req.Repo) || !hexRE.MatchString(req.Worktree) || !oidRE.MatchString(req.Commit) || len(req.Argv) == 0 ||
-			(req.Dir != "" && !filepath.IsLocal(req.Dir)) {
-			http.Error(w, "repo, worktree, commit and argv are required, dir must be inside the tree", http.StatusBadRequest)
+			(req.Dir != "" && !filepath.IsLocal(req.Dir)) || slices.ContainsFunc(req.Get, badGet) {
+			http.Error(w, "repo, worktree, commit and argv are required; dir and get must be inside the tree", http.StatusBadRequest)
 			return
 		}
 		// A client that goes away must not leave a checkout half made.
@@ -97,18 +154,32 @@ func (h *Host) Handler() http.Handler {
 		answer(w, out, err)
 	})
 	mux.HandleFunc("GET /v1/run/{id}/follow", h.follow)
-	mux.HandleFunc("POST /v1/run/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
-		id := r.PathValue("id")
-		st, err := h.run(id)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusNotFound)
+	mux.HandleFunc("GET /v1/run/{id}/files", func(w http.ResponseWriter, r *http.Request) {
+		t, ok := h.run(r.PathValue("id"))
+		switch {
+		case !ok:
+			http.Error(w, "no such run", http.StatusNotFound)
+		case len(t.Get) == 0:
+			http.Error(w, "the run was not told to keep any files (pumasi run --get)", http.StatusNotFound)
+		case h.alive(t):
+			http.Error(w, "the run has not ended", http.StatusConflict)
+		default:
+			http.ServeFile(w, r, filepath.Join(h.dir(t.ID), "files.tar"))
+		}
+	})
+	mux.HandleFunc("POST /v1/run/{id}/stop", func(w http.ResponseWriter, r *http.Request) {
+		t, ok := h.run(r.PathValue("id"))
+		if !ok {
+			http.Error(w, "no such run", http.StatusNotFound)
 			return
 		}
-		go h.end(id, st)
+		go h.end(t)
 		answer(w, struct{}{}, nil)
 	})
 	return mux
 }
+
+func badGet(p string) bool { return !filepath.IsLocal(p) || strings.ContainsAny(p, "\n\x00") }
 
 func answer(w http.ResponseWriter, v any, err error) {
 	switch {
@@ -122,6 +193,7 @@ func answer(w http.ResponseWriter, v any, err error) {
 	}
 }
 
+func (h *Host) dir(id string) string    { return filepath.Join(h.Root, "runs", id) }
 func (h *Host) bare(repo string) string { return filepath.Join(h.Root, repo, "git") }
 func (h *Host) slot(repo string, n int) string {
 	return filepath.Join(h.Root, repo, "slot-"+strconv.Itoa(n))
@@ -138,105 +210,117 @@ func (h *Host) tips(ctx context.Context, repo string) []string {
 // take stores a pack. The ref keeps its objects until a slot has the commit.
 func (h *Host) take(ctx context.Context, repo, commit string, pack io.Reader) error {
 	dir := h.bare(repo)
-	h.packs.Lock()
-	_, err := os.Stat(filepath.Join(dir, "HEAD"))
-	if err != nil {
-		if err = os.MkdirAll(dir, 0o700); err == nil {
-			_, err = git(ctx, dir, nil, nil, "init", "-q", "--bare", ".")
-		}
-		// The files must be as they were sent, and no hook or background gc of
-		// this user may get between.
-		for _, kv := range [][2]string{{"core.autocrlf", "false"}, {"core.hooksPath", "/dev/null"}, {"gc.auto", "0"}, {"maintenance.auto", "false"}} {
-			if err == nil {
-				_, err = git(ctx, dir, nil, nil, "config", kv[0], kv[1])
-			}
-		}
-	}
-	h.packs.Unlock()
-	if err != nil {
+	if err := h.makeBare(ctx, dir); err != nil {
 		return err
 	}
+	h.packs.RLock()
+	defer h.packs.RUnlock()
 	if _, err := git(ctx, dir, nil, pack, "index-pack", "--stdin", "--fix-thin"); err != nil {
 		return err
 	}
-	_, err = git(ctx, dir, nil, nil, "update-ref", "refs/sent/"+commit, commit)
+	_, err := git(ctx, dir, nil, nil, "update-ref", "refs/sent/"+commit, commit)
 	return err
+}
+
+func (h *Host) makeBare(ctx context.Context, dir string) error {
+	h.packs.Lock()
+	defer h.packs.Unlock()
+	// Written last: a repository without it was not finished.
+	done := filepath.Join(dir, "pumasi")
+	if _, err := os.Stat(done); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	// The files must be as they were sent, and no hook or background gc of
+	// this user may get between.
+	for _, args := range [][]string{{"init", "-q", "--bare", "."}, {"config", "core.autocrlf", "false"},
+		{"config", "core.hooksPath", "/dev/null"}, {"config", "gc.auto", "0"}, {"config", "gc.packRefs", "false"},
+		// A log of what the checkouts held would keep every snapshot for ever.
+		{"config", "core.logAllRefUpdates", "false"}, {"config", "maintenance.auto", "false"}} {
+		if _, err := git(ctx, dir, nil, nil, args...); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(done, nil, 0o600)
 }
 
 func (h *Host) start(ctx context.Context, req StartRequest) (Started, error) {
 	began := time.Now()
-	n, lock, from, err := h.pick(ctx, req)
+	n, lock, st, from, err := h.pick(ctx, req)
 	if err != nil {
 		return Started{}, err
 	}
 	defer lock.Close() // the run's shell has its own hold on it
-	if err := h.checkout(ctx, req, n, from == "new"); err != nil {
+	if err := h.checkout(ctx, req, n, st, from == "new"); err != nil {
 		return Started{}, err
 	}
-	out := Started{ID: "r-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12], Slot: n, From: from, CheckoutMs: time.Since(began).Milliseconds()}
+	out := Started{ID: newRunID(), Slot: n, From: from, CheckoutMs: time.Since(began).Milliseconds()}
 	return out, h.launch(out.ID, req, n, lock)
 }
 
 // pick locks the checkout to use: the one this worktree used last, else the
 // free one that differs from the commit in the fewest files, else a new one. A
 // worktree so inherits what another one built rather than starting from nothing.
-func (h *Host) pick(ctx context.Context, req StartRequest) (int, *os.File, string, error) {
+func (h *Host) pick(ctx context.Context, req StartRequest) (n int, lock *os.File, state slotState, from string, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	best, bestDiff := 0, 0
+	bestDiff := 0
 	var unused []int // never used, or being made right now
-	var lock *os.File
-	var from string
-	keep := func(n int, f *os.File, why string) {
+	keep := func(m int, f *os.File, st slotState, why string) {
 		if lock != nil {
 			lock.Close()
 		}
-		best, lock, from = n, f, why
+		n, lock, state, from = m, f, st, why
 	}
-	for n := 1; n <= h.Slots; n++ {
-		st, err := readJSON[slotState](h.slot(req.Repo, n) + ".json")
+	for m := 1; m <= h.Slots; m++ {
+		st, err := readJSON[slotState](h.slot(req.Repo, m) + ".json")
 		if err != nil {
-			unused = append(unused, n)
+			unused = append(unused, m)
 			continue
 		}
-		f, err := tryLock(h.slot(req.Repo, n) + ".lock")
+		f, err := tryLock(h.slot(req.Repo, m) + ".lock")
 		if err != nil {
 			continue
 		}
-		if st.Worktree == req.Worktree {
-			keep(n, f, "same worktree")
+		if len(st.Worktrees) > 0 && st.Worktrees[0] == req.Worktree {
+			keep(m, f, st, "same worktree")
 			break
 		}
 		out, err := git(ctx, h.bare(req.Repo), nil, nil, "diff-tree", "-r", "--name-only", st.Commit, req.Commit)
 		if d := strings.Count(string(out), "\n"); err == nil && (lock == nil || d < bestDiff) {
 			bestDiff = d
-			keep(n, f, "another worktree")
+			keep(m, f, st, "another worktree")
 		} else {
 			f.Close()
 		}
 	}
-	for _, n := range unused {
+	for _, m := range unused {
 		if lock != nil {
 			break
 		}
-		if f, err := tryLock(h.slot(req.Repo, n) + ".lock"); err == nil {
-			keep(n, f, "new")
+		if err := os.MkdirAll(filepath.Dir(h.slot(req.Repo, m)), 0o700); err != nil {
+			return 0, nil, state, "", err
+		}
+		if f, err := tryLock(h.slot(req.Repo, m) + ".lock"); err == nil {
+			keep(m, f, slotState{}, "new")
 		}
 	}
 	if lock == nil {
-		return 0, nil, "", errBusy
+		return 0, nil, state, "", errBusy
 	}
-	return best, lock, from, nil
+	return n, lock, state, from, nil
 }
 
 // checkout makes the slot hold exactly the snapshot, plus what .gitignore
 // names: build output and installed packages of the runs before.
-func (h *Host) checkout(ctx context.Context, req StartRequest, n int, fresh bool) error {
+func (h *Host) checkout(ctx context.Context, req StartRequest, n int, st slotState, fresh bool) error {
 	dir := h.slot(req.Repo, n)
 	if fresh {
 		h.mu.Lock()
 		// Left by a first checkout that failed; nothing was ever built in it.
-		err := os.RemoveAll(dir)
+		err := RemoveTree(dir)
 		if err == nil {
 			_, err = git(ctx, h.bare(req.Repo), nil, nil, "worktree", "add", "-q", "--force", "--detach", dir, req.Commit)
 		}
@@ -245,6 +329,8 @@ func (h *Host) checkout(ctx context.Context, req StartRequest, n int, fresh bool
 			return err
 		}
 	} else {
+		// Left by a git that was killed; the slot's lock says none runs now.
+		_ = os.Remove(filepath.Join(h.bare(req.Repo), "worktrees", filepath.Base(dir), "index.lock"))
 		args := []string{"checkout", "-q", "--force", "--detach", req.Commit}
 		if _, err := git(ctx, dir, nil, nil, args...); err != nil {
 			// Something untracked in the way of a file.
@@ -259,27 +345,43 @@ func (h *Host) checkout(ctx context.Context, req StartRequest, n int, fresh bool
 			return err
 		}
 	}
-	if err := writeJSON(dir+".json", slotState{Worktree: req.Worktree, Commit: req.Commit, UsedAt: time.Now()}); err != nil {
+	st.Commit, st.UsedAt = req.Commit, time.Now()
+	st.Worktrees = append([]string{req.Worktree}, slices.DeleteFunc(st.Worktrees, func(w string) bool { return w == req.Worktree })...)
+	st.Worktrees = st.Worktrees[:min(len(st.Worktrees), 8)]
+	h.mu.Lock()
+	err := writeJSON(dir+".json", st)
+	h.mu.Unlock()
+	if err != nil {
 		return err
 	}
-	_, err := git(ctx, h.bare(req.Repo), nil, strings.NewReader(fmt.Sprintf("update refs/slots/%d %s\ndelete refs/sent/%s\n", n, req.Commit, req.Commit)), "update-ref", "--stdin")
-	if err != nil {
-		// Already gone when the same tree is run twice at once.
-		_, err = git(ctx, h.bare(req.Repo), nil, nil, "update-ref", fmt.Sprintf("refs/slots/%d", n), req.Commit)
+	if _, err := git(ctx, h.bare(req.Repo), nil, nil, "update-ref", fmt.Sprintf("refs/slots/%d", n), req.Commit); err != nil {
+		return err
 	}
-	return err
+	// Gone already when the same tree is run twice at once.
+	_, _ = git(ctx, h.bare(req.Repo), nil, nil, "update-ref", "-d", "refs/sent/"+req.Commit)
+	return nil
 }
 
-// runScript: $1 = the run's directory, $2 = where to run, then the command.
+// runScript: $1 = the run's directory, $2 = the checkout, $3 = where in it to run, then the command.
 // The shell alone holds the slot's lock (fd 3), so something the command left
 // behind does not keep the slot. It outlives a SIGTERM to write the exit code.
+// PUMASI_GET holds a path or glob a line; what is there of them is packed
+// while the slot is still this run's. Splitting it runs nothing in it.
 const runScript = `trap : TERM INT HUP
-r=$1 d=$2; shift 2
+r=$1 top=$2 d=$3; shift 3
+get=$PUMASI_GET; unset PUMASI_GET
 if cd "$d"; then "$@" 3>&- </dev/null; c=$?; else c=125; fi
+if [ -n "$get" ] && cd "$top"; then
+  IFS='
+'
+  set --
+  for p in $get; do if [ -e "$p" ] || [ -L "$p" ]; then set -- "$@" "$p"; fi; done
+  if [ $# -gt 0 ]; then COPYFILE_DISABLE=1 tar -cf "$r/files.tar" -- "$@"; else tar -cf "$r/files.tar" -T /dev/null; fi
+fi
 echo $c > "$r/exit.tmp" && mv "$r/exit.tmp" "$r/exit"`
 
 func (h *Host) launch(id string, req StartRequest, slot int, lock *os.File) error {
-	dir := filepath.Join(h.Root, "runs", id)
+	dir := h.dir(id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -293,87 +395,156 @@ func (h *Host) launch(id string, req StartRequest, slot int, lock *os.File) erro
 		return err
 	}
 	defer stderr.Close()
-	at := filepath.Join(h.slot(req.Repo, slot), filepath.FromSlash(req.Dir))
-	cmd := exec.Command("/bin/sh", append([]string{"-c", runScript, "sh", dir, at}, req.Argv...)...)
-	cmd.Env = hostEnv(os.Environ(), req.Env)
+	top := h.slot(req.Repo, slot)
+	at := filepath.Join(top, filepath.FromSlash(req.Dir))
+	argv := append(h.confine.wrap(filepath.Join(h.Root, req.Repo), top, dir),
+		append([]string{"/bin/sh", "-c", runScript, "sh", dir, top, at}, req.Argv...)...)
+	if h.Nice {
+		argv = append([]string{"nice", "-n", "10"}, argv...)
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = append(hostEnv(os.Environ(), h.Path, h.Env, req.Env), "PUMASI_GET="+strings.Join(req.Get, "\n"))
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.ExtraFiles = []*os.File{lock} // fd 3
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	t := &tracked{ours: true, Pid: cmd.Process.Pid, Lock: h.slot(req.Repo, slot) + ".lock", Run: Run{ID: id, Repo: req.Repo, Worktree: req.Worktree,
+		Name: req.Name, Dir: req.Dir, Argv: req.Argv, Get: req.Get, Key: req.Key, CPUs: req.CPUs, Mem: req.Mem, Slot: slot, StartedAt: time.Now()}}
+	h.live.Lock()
+	h.runs[id] = t
+	err = writeJSON(filepath.Join(dir, "run.json"), t)
+	h.live.Unlock()
+	h.Log.Info("run", "id", id, "slot", slot, "argv", req.Argv)
 	go func() {
 		_ = cmd.Wait() // reap it; the exit code is in the file
 		// What the command left running would write into the next run's tree.
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		ru, _ := cmd.ProcessState.SysUsage().(*syscall.Rusage)
+		h.ended(t, ru)
 	}()
-	h.Log.Info("run", "id", id, "slot", slot, "argv", req.Argv)
-	return writeJSON(filepath.Join(dir, "run.json"), runState{Pid: cmd.Process.Pid, Argv: req.Argv, Lock: h.slot(req.Repo, slot) + ".lock"})
+	return err
+}
+
+// ended records how a run ended, once. ru is what the system says of its
+// processes, when this process was their parent: runs too short to be sampled
+// are measured after all.
+func (h *Host) ended(t *tracked, ru *syscall.Rusage) {
+	h.live.Lock()
+	defer h.live.Unlock()
+	if t.EndedAt != nil {
+		return
+	}
+	at := time.Now()
+	p := filepath.Join(h.dir(t.ID), "exit")
+	if b, err := os.ReadFile(p); err == nil {
+		if c, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+			t.Exit = &c
+		}
+		if fi, err := os.Stat(p); err == nil {
+			at = fi.ModTime() // when it really ended, not when it was noticed
+		}
+	}
+	if ru != nil {
+		t.CPUSec = max(t.CPUSec, time.Duration(ru.Utime.Nano()+ru.Stime.Nano()).Seconds())
+		peak := int64(ru.Maxrss) // of the largest process
+		if runtime.GOOS == "linux" {
+			peak <<= 10
+		}
+		t.MemPeak = max(t.MemPeak, peak)
+	}
+	t.EndedAt, t.CPUNow, t.MemNow = &at, 0, 0
+	delete(h.usecs, t.ID)
+	if err := writeJSON(filepath.Join(h.dir(t.ID), "run.json"), t); err != nil {
+		h.Log.Warn("run record", "id", t.ID, "err", err)
+	}
+	select {
+	case h.measure <- h.slot(t.Repo, t.Slot):
+	default: // the next sweep measures it
+	}
 }
 
 // hostEnv is the few variables a toolchain of this user needs. The rest of the
 // host process's environment, credentials among it, stays with it.
-func hostEnv(env []string, add map[string]string) []string {
-	var out []string
+func hostEnv(env []string, path string, adds ...map[string]string) []string {
+	out := []string{"PATH=" + path}
 	for _, kv := range env {
 		k, _, _ := strings.Cut(kv, "=")
 		switch {
-		case k == "HOME", k == "PATH", k == "USER", k == "LOGNAME", k == "SHELL", k == "TMPDIR", k == "LANG", strings.HasPrefix(k, "LC_"):
+		case k == "HOME", k == "USER", k == "LOGNAME", k == "SHELL", k == "TMPDIR", k == "LANG", strings.HasPrefix(k, "LC_"):
 			out = append(out, kv)
 		}
 	}
-	for k, v := range add {
-		out = append(out, k+"="+v)
+	for _, add := range adds { // of two values the last one counts
+		for k, v := range add {
+			out = append(out, k+"="+v)
+		}
 	}
 	return out
 }
 
-func (h *Host) run(id string) (runState, error) {
-	if !runIDRE.MatchString(id) {
-		return runState{}, errors.New("no such run")
-	}
-	st, err := readJSON[runState](filepath.Join(h.Root, "runs", id, "run.json"))
-	if err != nil {
-		return st, errors.New("no such run")
-	}
-	return st, nil
+func (h *Host) run(id string) (*tracked, bool) {
+	h.live.Lock()
+	defer h.live.Unlock()
+	t, ok := h.runs[id]
+	return t, ok && runIDRE.MatchString(id)
 }
 
 // alive: the run's shell still holds its slot. A pid alone could by now be
 // another process's. (A later run in the same slot is only started once this
 // one's shell is gone, and then the pid's process group is another one.)
-func (h *Host) alive(id string, st runState) bool {
-	if _, err := os.Stat(filepath.Join(h.Root, "runs", id, "exit")); err == nil {
+func (h *Host) alive(t *tracked) bool {
+	if _, err := os.Stat(filepath.Join(h.dir(t.ID), "exit")); err == nil {
 		return false
 	}
-	f, err := tryLock(st.Lock)
+	h.live.Lock()
+	over := t.EndedAt != nil
+	h.live.Unlock()
+	if over || syscall.Kill(-t.Pid, 0) != nil {
+		return false
+	}
+	f, err := tryLock(t.Lock)
 	if err == nil {
 		f.Close()
 		return false
 	}
-	return syscall.Kill(-st.Pid, 0) == nil
+	return true
 }
 
-func (h *Host) end(id string, st runState) {
-	for i := 0; i < 50 && h.alive(id, st); i++ {
+func (h *Host) end(t *tracked) {
+	for i := 0; i < 50 && h.alive(t); i++ {
 		if i == 0 {
-			_ = syscall.Kill(-st.Pid, syscall.SIGTERM)
+			_ = syscall.Kill(-t.Pid, syscall.SIGTERM)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if h.alive(id, st) {
-		_ = syscall.Kill(-st.Pid, syscall.SIGKILL)
+	if h.alive(t) {
+		_ = syscall.Kill(-t.Pid, syscall.SIGKILL)
 	}
 }
 
+// StopAll ends every run and waits for it.
+func (h *Host) StopAll() {
+	h.init()
+	var wg sync.WaitGroup
+	h.live.Lock()
+	for _, t := range h.runs {
+		if t.EndedAt == nil {
+			wg.Go(func() { h.end(t) })
+		}
+	}
+	h.live.Unlock()
+	wg.Wait()
+}
+
 func (h *Host) follow(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	st, err := h.run(id)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+	t, ok := h.run(r.PathValue("id"))
+	if !ok {
+		http.Error(w, "no such run", http.StatusNotFound)
 		return
 	}
-	dir := filepath.Join(h.Root, "runs", id)
+	dir := h.dir(t.ID)
 	type stream struct {
 		kind byte
 		f    *os.File
@@ -417,8 +588,8 @@ func (h *Host) follow(w http.ResponseWriter, r *http.Request) {
 	}
 	for {
 		// Asked before the files are read: what a finished run wrote is all there.
-		running := h.alive(id, st)
-		if !copyNew() {
+		running := h.alive(t)
+		if !copyNew() || (running && r.URL.Query().Get("now") != "") {
 			return
 		}
 		if !running {
@@ -432,16 +603,160 @@ func (h *Host) follow(w http.ResponseWriter, r *http.Request) {
 	}
 	// The exit code is written just before the shell lets go of the slot. A
 	// client told now would find it taken when it runs its next command.
-	for i := 0; i < 200 && syscall.Kill(st.Pid, 0) == nil; i++ {
+	for i := 0; i < 200 && syscall.Kill(t.Pid, 0) == nil; i++ {
+		h.live.Lock()
+		over := t.EndedAt != nil // then the pid may be another process's
+		h.live.Unlock()
+		if over {
+			break
+		}
 		time.Sleep(5 * time.Millisecond)
 	}
 	kind, msg := byte(frameExit), ""
 	if b, err := os.ReadFile(filepath.Join(dir, "exit")); err == nil {
 		msg = strings.TrimSpace(string(b))
 	} else {
-		kind, msg = frameLost, "its shell was killed"
+		kind, msg = frameLost, "its shell was killed, or the machine went down"
 	}
 	_, _ = w.Write(append(frameHead(kind, len(msg)), msg...))
+}
+
+// Loop measures every other second and keeps the disk in bounds until ctx ends.
+func (h *Host) Loop(ctx context.Context) {
+	h.init()
+	go h.sweepLoop(ctx)
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		h.Sample()
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// open lists the runs that go on, and records the end of those that do not
+// and that no parent of theirs will.
+func (h *Host) open() (going []*tracked) {
+	h.live.Lock()
+	var open []*tracked
+	for _, t := range h.runs {
+		if t.EndedAt == nil {
+			open = append(open, t)
+		}
+	}
+	h.live.Unlock()
+	for _, t := range open {
+		if h.alive(t) {
+			going = append(going, t)
+		} else if !t.ours {
+			h.ended(t, nil)
+		}
+	}
+	return going
+}
+
+// Sample measures the machine and the runs once.
+func (h *Host) Sample() {
+	h.init()
+	roots := map[int]*tracked{}
+	var pids []int
+	for _, t := range h.open() {
+		roots[t.Pid] = t
+		pids = append(pids, t.Pid)
+	}
+	us, err := meter.Runs(pids)
+	if err != nil {
+		h.Log.Warn("measure runs", "err", err)
+	}
+	m, err := meter.ReadHost()
+	if err != nil {
+		h.Log.Warn("measure host", "err", err)
+	}
+	now := time.Now()
+	var fs syscall.Statfs_t
+	_ = syscall.Statfs(h.Root, &fs)
+
+	h.live.Lock()
+	defer h.live.Unlock()
+	dt := now.Sub(h.prev.at).Seconds()
+	first := h.prev.at.IsZero()
+	var runsUsec, runsMem = uint64(0), int64(0)
+	for pid, u := range us {
+		t := roots[pid]
+		if t.EndedAt != nil {
+			continue
+		}
+		// One run cannot hold more than the machine: such a sum counted shared memory twice.
+		u.Mem = min(u.Mem, m.Mem)
+		t.MemNow, t.MemPeak = u.Mem, max(t.MemPeak, u.Mem)
+		t.CPUSec = max(t.CPUSec, float64(u.CPUUsec)/1e6)
+		if was, ok := h.usecs[t.ID]; ok && dt > 0 && u.CPUUsec >= was {
+			t.CPUNow = float64(u.CPUUsec-was) / 1e6 / dt
+			runsUsec += u.CPUUsec - was
+		}
+		h.usecs[t.ID] = u.CPUUsec
+		runsMem += u.Mem
+	}
+	s := State{OS: OSName(runtime.GOOS), Arch: runtime.GOARCH, CPUs: float64(runtime.NumCPU()), Mem: m.Mem, At: now,
+		OthersMem: max(0, m.Mem-m.MemAvail-runsMem), OthersCPU: h.host.OthersCPU, Pressure: m.Pressure, Closed: m.Closed,
+		DiskFree: int64(fs.Bavail) * int64(fs.Bsize), DiskTotal: int64(fs.Blocks) * int64(fs.Bsize), DiskCap: h.DiskCap,
+		OpenHome: h.confine.why, MaxSlots: h.Slots}
+	if m.InputIdle != nil {
+		sec := int64(m.InputIdle.Seconds())
+		s.IdleSec = &sec
+	}
+	if !first && dt > 0.2 && m.CPUUsec >= h.prev.usec {
+		s.OthersCPU = max(0, float64(m.CPUUsec-h.prev.usec)-float64(runsUsec)) / 1e6 / dt
+	}
+	h.prev.at, h.prev.usec, h.host = now, m.CPUUsec, s
+}
+
+// State is the last sample with the checkouts and runs as they are.
+func (h *Host) State() State {
+	h.live.Lock()
+	s := h.host
+	s.Runs = []Run{}
+	for _, t := range h.runs {
+		s.Runs = append(s.Runs, t.Run)
+	}
+	h.live.Unlock()
+	slices.SortFunc(s.Runs, func(a, b Run) int { return a.StartedAt.Compare(b.StartedAt) })
+	busy := map[string]bool{}
+	for _, r := range s.Runs {
+		if r.EndedAt == nil {
+			busy[h.slot(r.Repo, r.Slot)] = true
+		}
+	}
+	s.Slots = map[string][]Slot{}
+	for _, e := range h.slots() {
+		s.Slots[e.repo] = append(s.Slots[e.repo], Slot{N: e.n, Worktrees: e.Worktrees, Busy: busy[e.dir], UsedAt: e.UsedAt, Bytes: e.Bytes})
+	}
+	return s
+}
+
+type slotEntry struct {
+	slotState
+	repo, dir string
+	n         int
+}
+
+func (h *Host) slots() []slotEntry {
+	files, _ := filepath.Glob(filepath.Join(h.Root, "*", "slot-*.json"))
+	var out []slotEntry
+	for _, f := range files {
+		dir := strings.TrimSuffix(f, ".json")
+		n, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(dir), "slot-"))
+		if err != nil {
+			continue
+		}
+		if st, err := readJSON[slotState](f); err == nil {
+			out = append(out, slotEntry{slotState: st, repo: filepath.Base(filepath.Dir(f)), dir: dir, n: n})
+		}
+	}
+	return out
 }
 
 func tryLock(path string) (*os.File, error) {
@@ -454,24 +769,4 @@ func tryLock(path string) (*os.File, error) {
 		return nil, err
 	}
 	return f, nil
-}
-
-func readJSON[T any](path string) (T, error) {
-	var v T
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return v, err
-	}
-	return v, json.Unmarshal(b, &v)
-}
-
-func writeJSON(path string, v any) error {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(path+".tmp", b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(path+".tmp", path)
 }

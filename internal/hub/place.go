@@ -1,0 +1,201 @@
+//go:build darwin || linux
+
+package hub
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/midagedev/pumasi/internal/remote"
+)
+
+// Need is a command looking for a host.
+type Need struct {
+	Repo     string  `json:"repo"`
+	Worktree string  `json:"worktree"`
+	Key      string  `json:"key"`            // Key(argv)
+	OS       string  `json:"os,omitempty"`   // linux | macos ("" = any)
+	Host     string  `json:"host,omitempty"` // only this one
+	CPUs     float64 `json:"cpus,omitempty"` // 0 = as learned
+	Mem      int64   `json:"mem,omitempty"`
+}
+
+// view is a host as placement sees it.
+type view struct {
+	name      string
+	desktop   bool
+	maxCPUs   float64 // the most it lends (0 = what is free)
+	maxMem    int64
+	connected bool
+	why       string // not connected: why
+	state     *remote.State
+	held      []Need // placed there and not started yet
+	barred    bool   // kept for a command that has waited long
+}
+
+const (
+	personAway  = 15 * time.Minute // a desktop with input more recent than this has someone at it
+	diskMin     = 5 << 30
+	pressureCPU = 40 // percent of time some process waited (PSI avg10)
+	pressureMem = 10
+	pressureIO  = 50
+)
+
+// refusal is why a host does not take a command now. never: it never will.
+type refusal struct {
+	host, why string
+	never     bool
+	room      bool // only for want of room: it will when runs end
+}
+
+// place picks the host for n: of those with room, first one with a checkout
+// this worktree used, then one with a checkout of the repository, then a
+// server before a desktop, then the one with the most free cores. It is a
+// function of its arguments alone.
+func place(n Need, hosts []view) (string, []refusal) {
+	best, bestRank := "", []float64(nil)
+	var no []refusal
+	for _, h := range hosts {
+		freeCPU, r := fits(n, h)
+		if r != nil {
+			r.host = h.name
+			no = append(no, *r)
+			continue
+		}
+		warm, known := 0.0, 0.0
+		for _, s := range h.state.Slots[n.Repo] {
+			if s.Busy {
+				continue
+			}
+			known = 1
+			if slices.Contains(s.Worktrees, n.Worktree) {
+				warm = 1
+			}
+		}
+		server := 1.0
+		if h.desktop {
+			server = 0
+		}
+		rank := []float64{warm, known, server, freeCPU}
+		if best == "" || slices.Compare(rank, bestRank) > 0 {
+			best, bestRank = h.name, rank
+		}
+	}
+	return best, no
+}
+
+func fits(n Need, h view) (freeCPU float64, r *refusal) {
+	refuse := func(format string, a ...any) (float64, *refusal) {
+		return 0, &refusal{why: fmt.Sprintf(format, a...)}
+	}
+	switch {
+	case n.Host != "" && n.Host != h.name:
+		return 0, &refusal{why: "not the host asked for", never: true}
+	case h.state != nil && n.OS != "" && n.OS != h.state.OS:
+		return 0, &refusal{why: "runs " + h.state.OS, never: true}
+	case !h.connected || h.state == nil || h.state.At.IsZero():
+		why := h.why
+		if why == "" {
+			why = "waiting for it to dial in"
+		}
+		return refuse("not connected (%s)", why)
+	}
+	s := h.state
+	switch {
+	case s.Closed != "":
+		return refuse("%s", s.Closed)
+	case h.desktop && s.IdleSec != nil && time.Duration(*s.IdleSec)*time.Second < personAway:
+		return refuse("someone is at it")
+	case s.DiskTotal > 0 && s.DiskFree < diskMin:
+		return refuse("only %s of disk free", GB(s.DiskFree))
+	case s.Pressure["memory"] > pressureMem:
+		return refuse("short of memory (pressure %.0f%%)", s.Pressure["memory"])
+	case s.Pressure["io"] > pressureIO:
+		return refuse("its disk is busy (pressure %.0f%%)", s.Pressure["io"])
+	case s.Pressure["cpu"] > pressureCPU:
+		return 0, &refusal{why: fmt.Sprintf("its cores are busy (pressure %.0f%%)", s.Pressure["cpu"]), room: true}
+	case h.barred:
+		return 0, &refusal{why: "kept for a command that has waited longer", room: true}
+	}
+
+	// What it lends, without what others use there and a reserve.
+	lendCPU := s.CPUs - s.OthersCPU
+	lendMem := s.Mem - s.OthersMem - max(s.Mem/20, 1<<30)
+	if h.maxCPUs > 0 {
+		lendCPU = min(lendCPU, h.maxCPUs)
+	}
+	if h.maxMem > 0 {
+		lendMem = min(lendMem, h.maxMem)
+	}
+	inRepo, running := 0, 0
+	usedCPU, usedMem := 0.0, int64(0)
+	hold := func(repo string, cpus float64, mem int64) {
+		running++
+		if repo == n.Repo {
+			inRepo++
+		}
+		usedCPU += cpus
+		usedMem += mem
+	}
+	for _, r := range s.Runs {
+		if r.EndedAt == nil {
+			hold(r.Repo, math.Max(r.CPUs, r.CPUNow), max(r.Mem, r.MemNow))
+		}
+	}
+	for _, o := range h.held {
+		hold(o.Repo, o.CPUs, o.Mem)
+	}
+	freeCPU = lendCPU - usedCPU
+	freeMem := lendMem - usedMem
+	// A build takes every core it finds and is only slower with fewer: it
+	// asks for no more than half of a machine. Memory is not like that, but one
+	// that used more elsewhere than this machine has may still try it alone.
+	cpus := math.Min(n.CPUs, s.CPUs/2)
+	mem := min(n.Mem, s.Mem/10*7)
+	switch {
+	case inRepo >= s.MaxSlots:
+		return 0, &refusal{why: fmt.Sprintf("all %d checkouts of this repository are in use", s.MaxSlots), room: true}
+	case mem > freeMem:
+		return 0, &refusal{why: fmt.Sprintf("needs %s of memory, %s is free", GB(mem), GB(max(0, freeMem))), room: true}
+	case cpus > freeCPU && (running > 0 || freeCPU < 1):
+		return 0, &refusal{why: fmt.Sprintf("needs %.1f cores, %.1f are free", cpus, math.Max(0, freeCPU)), room: true}
+	}
+	return freeCPU, nil
+}
+
+// Key names what a command is, so that what one run used says something of
+// the next: the program and its first word ("cargo test"), or the whole
+// script of a shell.
+func Key(argv []string) string {
+	if len(argv) == 0 {
+		return ""
+	}
+	prog := argv[0][strings.LastIndexByte(argv[0], '/')+1:]
+	switch prog {
+	case "sh", "bash", "zsh", "dash", "env", "nice", "time", "make", "just":
+		k := strings.Join(append([]string{prog}, argv[1:]...), " ")
+		return k[:min(len(k), 200)]
+	}
+	for i, a := range argv[1:] {
+		if strings.HasPrefix(a, "-") || strings.HasPrefix(a, "+") {
+			continue
+		}
+		// "npm run build", "pnpm --filter web test": the word after run says which.
+		if (a == "run" || a == "exec") && i+2 < len(argv) {
+			return prog + " " + a + " " + argv[i+2]
+		}
+		return prog + " " + a
+	}
+	return prog
+}
+
+// GB is a size as people read it.
+func GB(b int64) string {
+	if b > 0 && b < 1<<30 {
+		return fmt.Sprintf("%d MB", b>>20)
+	}
+	return fmt.Sprintf("%.1f GB", float64(b)/(1<<30))
+}
