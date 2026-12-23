@@ -1,5 +1,7 @@
 # The owner's side: `host.yaml`
 
+(Which repositories may go to which hosts is on the other side, in `config.yaml` at the hub: [README](../README.md#set-up).)
+
 What a machine has, who comes before pumasi on it, and how much pumasi may take. On the host, `~/.local/share/pumasi/host.yaml`. Optional. It is read again when it changes; commands cannot write to it. While it has a mistake the host takes nothing, and `pumasi hosts` says what is wrong.
 
 ```yaml
@@ -56,6 +58,15 @@ resources:
 The same goes for `exclusive`. If it also writes files beside its locks in the home, name the directory under `write`.
 
 All `locks` and `wait_locks` are flock(2) locks, as util-linux `flock` takes. `lockf`/`fcntl` locks are not seen.
+
+**Something only this machine has**, a model or a data set: a resource with room for many. `pumasi run --use llama70b` then comes here and nowhere else. (Like every command with `--use`, it is not stopped by `pause`.)
+
+```yaml
+resources:
+  llama70b:
+    count: 99
+    env: {MODEL: /data/llama70b.gguf}
+```
 
 ## What an agent sees
 

@@ -4,6 +4,7 @@ package hub
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -15,16 +16,25 @@ import (
 
 // Need is a command looking for a host.
 type Need struct {
-	Repo     string  `json:"repo"`
-	Worktree string  `json:"worktree"`
-	Commit   string  `json:"commit"`         // the snapshot
-	Key      string  `json:"key"`            // Key(argv)
-	OS       string  `json:"os,omitempty"`   // linux | macos ("" = any)
-	Host     string  `json:"host,omitempty"` // only this one
-	CPUs     float64 `json:"cpus,omitempty"` // 0 = as learned
-	Mem      int64   `json:"mem,omitempty"`
+	Repo     string `json:"repo"`
+	Worktree string `json:"worktree"`
+	Commit   string `json:"commit"`         // the snapshot
+	Key      string `json:"key"`            // Key(argv)
+	OS       string `json:"os,omitempty"`   // linux | macos ("" = any)
+	Arch     string `json:"arch,omitempty"` // amd64 | arm64 ("" = any)
+	Host     string `json:"host,omitempty"` // only this one
+	// Hosts: only these (nil = any). What the user allows for the repository.
+	Hosts []string `json:"hosts,omitempty"`
+	// Tools are programs the host must have.
+	Tools []string `json:"tools,omitempty"`
+	CPUs  float64  `json:"cpus,omitempty"` // 0 = as learned
+	Mem   int64    `json:"mem,omitempty"`
 	remote.Needs
 	MemAsked bool `json:"memAsked,omitempty"` // Mem is the caller's own number, not to be shrunk to fit
+	// Cmd is the very command (Exact); how long it took is compared between hosts by it.
+	Cmd string `json:"cmd,omitempty"`
+
+	secs map[string]float64 // by host: how long Cmd took there, where that is known
 }
 
 // view is a host as placement sees it.
@@ -36,8 +46,9 @@ type view struct {
 	connected bool
 	why       string // not connected: why
 	state     *remote.State
-	held      []Need // placed there and not started yet
-	barred    bool   // kept for a command that has waited long
+	held      []Need          // placed there and not started yet
+	barred    bool            // kept for a command that has waited long
+	lacks     map[string]bool // programs it was asked for and does not have
 }
 
 const (
@@ -52,16 +63,26 @@ const (
 type refusal struct {
 	host, why string
 	never     bool
+	tell      bool // though never: the owner may want to change it
 	room      bool // only for want of room: it will when runs end
 }
 
-// place picks the host for n: of those with room, first one with a checkout
-// this worktree used, then one with a checkout of the repository, then a
-// server before a desktop, then the one with the most free cores. It is a
-// function of its arguments alone.
+// slower: a host that took this many times as long as the fastest is passed over.
+const slower = 1.5
+
+// place picks the host for n: of those with room, first the one with the
+// fewest commands of its group, then one that has this very tree, then not one
+// that is known to be much slower, then one with a checkout this worktree
+// used, then one with a checkout of the repository, then a server before a
+// desktop, then the one with the most free cores. It is a function of its
+// arguments alone.
 func place(n Need, hosts []view) (string, []refusal) {
 	best, bestRank := "", []float64(nil)
 	var no []refusal
+	fastest := math.Inf(1)
+	for _, s := range n.secs {
+		fastest = min(fastest, s)
+	}
 	for _, h := range hosts {
 		freeCPU, r := fits(n, h)
 		if r != nil {
@@ -86,12 +107,34 @@ func place(n Need, hosts []view) (string, []refusal) {
 		if h.desktop {
 			server = 0
 		}
-		rank := []float64{joins, warm, known, server, freeCPU}
+		slow := 0.0
+		if s := n.secs[h.name]; s > slower*fastest {
+			slow = s
+		}
+		rank := []float64{-h.together(n), joins, -slow, warm, known, server, freeCPU}
 		if best == "" || slices.Compare(rank, bestRank) > 0 {
 			best, bestRank = h.name, rank
 		}
 	}
 	return best, no
+}
+
+// together is how many commands of n's group h has.
+func (h view) together(n Need) (c float64) {
+	if n.Group == "" {
+		return 0
+	}
+	for _, o := range h.held {
+		if o.Group == n.Group {
+			c++
+		}
+	}
+	for _, r := range h.state.Runs {
+		if r.EndedAt == nil && r.Group == n.Group {
+			c++
+		}
+	}
+	return c
 }
 
 // joins: h has a checkout with this very tree of the worktree, in use or not;
@@ -110,14 +153,23 @@ func fits(n Need, h view) (freeCPU float64, r *refusal) {
 	switch {
 	case n.Host != "" && n.Host != h.name:
 		return 0, &refusal{why: "not the host asked for", never: true}
+	case n.Hosts != nil && !slices.Contains(n.Hosts, h.name):
+		return 0, &refusal{why: "not for this repository (config.yaml)", never: true}
 	case h.state != nil && n.OS != "" && n.OS != h.state.OS:
 		return 0, &refusal{why: "runs " + h.state.OS, never: true}
+	case h.state != nil && n.Arch != "" && n.Arch != h.state.Arch:
+		return 0, &refusal{why: "is " + h.state.Arch, never: true}
 	case !h.connected || h.state == nil || h.state.At.IsZero():
 		why := h.why
 		if why == "" {
 			why = "waiting for it to dial in"
 		}
 		return refuse("not connected (%s)", why)
+	}
+	for _, t := range n.Tools {
+		if h.lacks[t] {
+			return 0, &refusal{why: "has no " + t, never: true, tell: true}
+		}
 	}
 	s := h.state
 	switch {
@@ -300,6 +352,12 @@ func Key(argv []string) string {
 		return prog + " " + a
 	}
 	return prog
+}
+
+// Exact names the very command, with where in the tree it runs.
+func Exact(dir, first string, argv []string) string {
+	b, _ := json.Marshal([]any{dir, first, argv})
+	return fmt.Sprintf("%x", sha256.Sum256(b))[:16]
 }
 
 // GB is a size as people read it.

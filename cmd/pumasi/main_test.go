@@ -75,7 +75,7 @@ func TestRulesOfTheRepository(t *testing.T) {
 func TestTheSkillIsTrue(t *testing.T) {
 	src, _ := os.ReadFile("run.go")
 	runs, _ := os.ReadFile("runs.go")
-	for _, f := range []string{"get", "with", "env", "wait", "or-local", "os", "host", "tail", "use", "first", "exclusive", "mem", "priority"} {
+	for _, f := range []string{"get", "with", "env", "wait", "or-local", "os", "host", "tail", "use", "first", "exclusive", "mem", "priority", "arch", "each", "shards", "tool"} {
 		if !strings.Contains(skill, "--"+f) {
 			t.Errorf("the skill does not mention --%s", f)
 		}

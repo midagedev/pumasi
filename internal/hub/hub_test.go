@@ -257,3 +257,39 @@ func TestTheHubMayRestart(t *testing.T) {
 		t.Errorf("%+v", rs)
 	}
 }
+
+func TestAProgramNoHostHas(t *testing.T) {
+	r := newRig(t)
+	r.host("one", 1)
+	c, release := r.place(Need{Repo: "x", Tools: []string{"sh"}})
+	r.placed(c)
+	release()
+	c, _ = r.place(Need{Repo: "x", Tools: []string{"sh", "no-such-program"}})
+	if p := r.next(c); !strings.Contains(p.Error, "one: has no no-such-program") {
+		t.Errorf("%+v", p)
+	}
+}
+
+func TestTimesByHost(t *testing.T) {
+	h := &Hub{times: map[string]map[string][]float64{}}
+	ok, bad := 0, 1
+	run := func(host string, sec float64, exit *int) {
+		h.time(host, remote.Run{Repo: "r", Argv: []string{"cargo", "test"}, MainSec: sec, Exit: exit})
+	}
+	for _, s := range []float64{90, 100, 110} {
+		run("slow", s, &ok)
+	}
+	run("fast", 20, &ok)
+	run("fast", 6, &bad)
+	n := Need{Repo: "r", Cmd: Exact("", "", []string{"cargo", "test"})}
+	if got := h.secs(n); len(got) != 1 || got["slow"] != 100 {
+		t.Errorf("%v", got) // one run says too little, and a failed one nothing
+	}
+	run("fast", 30, &ok)
+	if got := h.secs(n); got["fast"] != 30 {
+		t.Errorf("%v", got)
+	}
+	if got := h.secs(Need{Repo: "r", Cmd: Exact("sub", "", []string{"cargo", "test"})}); len(got) != 0 {
+		t.Errorf("of another command: %v", got)
+	}
+}

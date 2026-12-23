@@ -19,6 +19,7 @@ install: all
 	mkdir -p $(BIN) $(HOME)/.local/bin
 	for f in dist/*; do cp $$f $(BIN)/.new && mv -f $(BIN)/.new $(BIN)/$${f#dist/} || exit; done
 	ln -sf $(BIN)/pumasi $(HOME)/.local/bin/pumasi
+	$(BIN)/pumasi skill update
 
 test:
 	$(GO) vet ./...

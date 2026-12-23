@@ -21,6 +21,9 @@ changes and new files included.
   pumasi run [flags] -- <command>
                  run it, print its output, end with its exit code
       --os linux|macos     only there        --host NAME   only that host
+      --arch amd64|arm64   only there        --tool NAME   only where this program is
+      --each host|os|arch  once on each, at the same time
+      --shards N           N times at once over the hosts; $PUMASI_SHARD is 1 to N
       --with PATH          also send a file .gitignore names (.env)
       --get PATH           bring back a file or glob when it ends (Cargo.lock, 'coverage/*')
       --env NAME[=VALUE]   set a variable    --cpus N      instead of what was learned
@@ -46,14 +49,15 @@ changes and new files included.
   pumasi invite  print the line that joins a machine
   pumasi up      the hub: serves run, and the hosts that dial in, until Ctrl-C
   pumasi service install|remove    keep up running
-  pumasi skill [install [DIR]]     the instructions for a coding agent
+  pumasi skill [install [DIR] | update]    the instructions for a coding agent
 
 On a machine that joined:
   pumasi doctor  check the way to the hub and what commands need
   pumasi leave   take it out and remove everything pumasi put there
 
-A repository can keep its own flags in .pumasi.yaml: os, with, get, env,
-and rules that add flags to matching commands. A host says in host.yaml what it
+Which repositories may go to which hosts, or nowhere: ~/.local/share/pumasi/config.yaml
+A repository can keep its own flags in .pumasi.yaml: os, arch, tools, with, get,
+env, and rules that add flags to matching commands. A host says in host.yaml what it
 has (gpu) and which locks to respect. Both: docs/hosts.md
 pumasi's own failures end with 125, a --wait that was over before the command began with 75.
 `

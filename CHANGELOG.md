@@ -14,10 +14,17 @@
 - On Linux a stopped background process is gone, not a zombie until the command ends.
 - Firefox starts in tests on Linux hosts.
 - `$PUMASI_PORT` and the nine ports after it belong to one command alone, so that several agents can test their servers on one machine.
+- `--each host|os|arch` runs a command on each at the same time, `--shards N` splits one over the hosts.
+- Commands of one tree that start together send it once.
+- `--arch`, and `--tool` for a program the host must have. A host without the command's own program is passed over.
+- `config.yaml` says which repositories may go to which hosts, or nowhere.
+- `pumasi skill update` renews installed skills, and `make install` does it. An edited one is left alone.
+- `pumasi skill install` follows `CLAUDE_CONFIG_DIR`.
 - `pumasi skill` prints or installs the instructions for an agent.
 
 ### Sharing a machine
 - Sizes are learned from earlier runs. A machine is chosen by room and by where the repository is built already.
+- A host where the same command takes much longer than elsewhere is used last.
 - The same tree goes to the same checkout; worktrees share build output.
 - `--use gpu`, `--exclusive`, `--first`, `--priority`, and `--mem` as an enforced limit, which also counts GPU memory where the GPU shares the machine's.
 - `host.yaml`: the locks, files and commands that say a machine is taken, a hold for others to see, limits on cores, memory, disk and priority.

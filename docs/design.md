@@ -28,6 +28,8 @@ The hosts hold the truth about runs. A hub that ends loses only its waiting line
 2. The host says which snapshots it has. The client sends what it lacks as one thin pack.
 3. The host checks the snapshot out into a *slot*.
 
+Commands of the same tree that start together send it once: the others wait for the first (a lock file at the client, for each host). While a host has nothing of a repository, that goes for all its worktrees.
+
 The snapshot has no parent and always the same date, so the same tree is the same commit.
 
 ## Slots
@@ -52,13 +54,23 @@ The first Ctrl-C stops the command. SIGKILL and a lost connection do not.
 
 `internal/hub/place.go` is a pure function of the hosts' last state (read every two seconds) and the places given out and not yet used.
 
-A host is out while it is not connected, of another OS, has someone at it, is short of disk or memory (kernel pressure, while less than a quarter is available: the kernel also counts a service that only fills its own cgroup), has no free slot, or has less free than the command needs. *Free* is the machine less what everything else on it uses and a small reserve, less for each run the larger of its expected and its present use.
+A host is out while it is not connected, of another OS or architecture, not one the user allows for the repository, without a program the command needs, has someone at it, is short of disk or memory (kernel pressure, while less than a quarter is available: the kernel also counts a service that only fills its own cgroup), has no free slot, or has less free than the command needs. *Free* is the machine less what everything else on it uses and a small reserve, less for each run the larger of its expected and its present use.
 
-Among the others: one where this worktree ran, then one that has the repository, then a server before a desktop, then the most free cores.
+Among the others: the one with the fewest commands of the same `--shards`, then one that has this very tree, then not one known to be much slower, then one where this worktree ran, then one that has the repository, then a server before a desktop, then the most free cores.
+
+**Slower** is judged by the very same command, in the same directory, on hosts where it succeeded at least twice: 1.5 times the median of the fastest. That is before warmth, since a warm checkout is a gain once and a slow machine a loss every time.
+
+**Programs.** `cargo` in `pumasi run -- cargo test` is looked for on the `PATH` commands get on each host, before the place is chosen. In a script nobody looks; `--tool` or `tools` in `.pumasi.yaml` name what it needs. With `--first`, which may install it, nobody looks either.
+
+**What stays.** `config.yaml` at the hub is read by `pumasi run` before the tree is touched. A repository is known by the working tree's directory, by that of the repository it is a worktree of, and by its remotes, so that a worktree elsewhere does not slip through. A file with a mistake lets nothing go.
 
 What a command needs is learned from the last ten runs of its kind in the repository (`cargo test`, or the whole script for `sh -c`), else guessed from the repository's other commands, else 2 cores and 4 GB. Cores are capped at half a machine: a build is only slower with fewer. `--cpus` and `--mem` say otherwise.
 
 When there is no room the command waits. Smaller ones may pass it for two minutes. After that the hosts it could use are kept for it.
+
+## Several at once
+
+`--each` and `--shards` are one snapshot and several ordinary runs, started and followed by one `pumasi run`. The hosts and the hub know only that they belong together (`Needs.Group`), to spread them. Each has its own size, place in the line, output and id. `--shards` beyond the number of hosts share a checkout, as two commands of one tree always do.
 
 ## Resources, the machine alone, and the locks of others
 
