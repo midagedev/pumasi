@@ -226,7 +226,7 @@ And limits that are here to stay for now:
 
 ## Status
 
-Early. The agents of one project run its Rust and browser tests through pumasi. Another, in Rust and CUDA, can send its builds, tests and GPU tests; its agents have yet to do so in their daily work.
+Early. The agents of one project run its Rust and browser tests through pumasi. Another, in Rust and CUDA, has sent builds, tests and GPU tests; its agents have only begun to do so by themselves.
 
 - **Tried on real machines**: a Mac as the hub, a 64-thread x86-64 workstation with a discrete GPU, and a 20-core Arm machine whose GPU shares its memory. Builds, tests and GPU tests ran on both, and on the workstation a build paused for benchmarks and went on.
 - **Tried in tests only**: many worktrees at work at once.
