@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-24)
 
 **pumasi is something else now.** Until December 2026 it was a fleet of runners for GitHub Actions, with a dashboard. Both are gone. It now runs commands of coding agents, and yours, on the machines you own. Nothing of the old configuration carries over; the old code is in the git history.
 
