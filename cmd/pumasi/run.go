@@ -567,6 +567,9 @@ func findPlace(ctx context.Context, o runOpts) (hub.Placed, func(), error) {
 			case p.Host != "":
 				return p, release, nil
 			case p.Error != "":
+				if strings.Contains(p.Error, ": has no ") {
+					p.Error += "\npumasi: programs are looked for on the PATH of the shell a host joined from; after installing one elsewhere, run the invite line there again"
+				}
 				return fail(errors.New(p.Error))
 			}
 			why = p.Wait

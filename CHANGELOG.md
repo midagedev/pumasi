@@ -33,6 +33,7 @@
 - `pause: true` stops running commands while others have the machine. `$PUMASI_TIMEOUT` is a `timeout` that does not count the pause.
 
 ### Machines
+- `install.sh` installs or updates from a release, without Go. `pumasi version` says which one it is.
 - A service that presses against a memory limit of its own no longer closes the whole machine.
 - `pumasi invite` prints one line that joins a Linux machine or a Mac. It dials the hub and opens no port.
 - The hub and the hosts run as services (launchd, systemd), and hosts fetch a new build from the hub.

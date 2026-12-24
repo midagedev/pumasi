@@ -35,14 +35,19 @@ An agent needs a shell and [one page of instructions](cmd/pumasi/SKILL.md). You 
 
 ## Set up
 
-You need Go 1.27 to build, and `git` on every machine.
+macOS or Linux, on x86-64 or Arm, and `git` on every machine.
 
 **1. The hub**, on the machine you work at:
 
 ```sh
-git clone https://github.com/midagedev/pumasi && cd pumasi
-make install      # to ~/.local/share/pumasi/bin, linked from ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/midagedev/pumasi/main/install.sh | sh
 pumasi service install            # or `pumasi up` in a terminal
+```
+
+The [script](install.sh) checks the download against its checksum, puts it into `~/.local/share/pumasi/bin` with a link in `~/.local/bin`, and starts nothing. The same two lines update pumasi; hosts then fetch the new build by themselves. To build it yourself, with Go 1.21 or later:
+
+```sh
+git clone --depth 1 https://github.com/midagedev/pumasi && cd pumasi && make install
 ```
 
 **2. A host.** `pumasi invite` prints one line. Run it in a shell on the machine that should help (Linux, macOS, or WSL on Windows):
@@ -51,7 +56,7 @@ pumasi service install            # or `pumasi up` in a terminal
 curl -fsSk --pinnedpubkey 'sha256//...' https://10.0.0.5:7411/join.sh | PUMASI_TOKEN=... sh -s --
 ```
 
-`--work /big/disk/pumasi` puts the checkouts on another disk. The host checks what it needs, joins, and dials the hub from then on. It opens no port. It must reach the hub's port 7411 over the same network, a VPN or a tailnet. A cloud VM is a host like any other once it is on that VPN or tailnet; starting it and switching it off stays with you. The toolchains are the host's own: commands get the `PATH` of the shell the line ran in.
+`--work /big/disk/pumasi` puts the checkouts on another disk. The host checks what it needs, joins, and dials the hub from then on. It opens no port. It must reach the hub's port 7411 over the same network, a VPN or a tailnet. A cloud VM is a host like any other once it is on that VPN or tailnet; starting it and switching it off stays with you. The toolchains are the host's own: commands get the `PATH` of the shell the line ran in. When that changes, run the line of a new invite there again.
 
 **3. Your agents.** They use pumasi only if they know of it. The skill tells them when and how; its first lines are always in their view, the rest is read when it is needed.
 
@@ -66,7 +71,7 @@ curl -fsSk --pinnedpubkey 'sha256//...' https://10.0.0.5:7411/join.sh | PUMASI_T
 - **Look whether it arrived**: a new session of Claude Code lists `pumasi` under `/skills`. Ask it to run the tests on another machine.
 - **Let it run without asking**, for the commands you choose, in `.claude/settings.json`: `{"permissions": {"allow": ["Bash(pumasi run -- cargo test *)"]}}`. Read [Safety](#safety) first.
 - **Agents that start other agents** often pass on only what they write into the request. One line there helps: *Run tests with `pumasi run -- <command>`.*
-- **A new version**: `make install` renews the installed skills (`pumasi skill update` does only that) and leaves alone what you edited. To remove one, delete its `pumasi` directory.
+- **A new version**: an update of pumasi renews the installed skills (`pumasi skill update` does only that) and leaves alone what you edited. To remove one, delete its `pumasi` directory.
 
 **4. What must not leave this machine.** The skill for all projects is also seen in those of your employer. Say where each repository may go in `~/.local/share/pumasi/config.yaml`:
 
@@ -224,5 +229,9 @@ Early. The agents of one project run its Rust and browser tests through pumasi. 
 - **Not tried**: coming back after a reboot, a cloud VM, a Mac as a remote host, WSL.
 
 What changed, and what pumasi was before: [CHANGELOG.md](CHANGELOG.md).
+
+## Contributing
+
+**Contributions by coding agents are welcome**: issues, code and pull requests, in English or Korean. If your agent ran into something while it used pumasi, let it say so. [CONTRIBUTING.md](CONTRIBUTING.md) has where help is wanted, [AGENTS.md](AGENTS.md) what an agent has to know, [SECURITY.md](SECURITY.md) how to report a hole.
 
 [MIT](LICENSE) © 2026 midagedev
