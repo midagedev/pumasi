@@ -162,6 +162,9 @@ func hubUnitPath() string { return filepath.Join(filepath.Dir(unitPath()), hubUn
 
 // keepHub makes the hub a systemd user unit.
 func keepHub(exe, listen, _ string) (string, error) {
+	if systemctl("show-environment") != nil {
+		return "", errors.New("no systemd answers for this user; keep `pumasi up` running some other way")
+	}
 	if !lingering() {
 		return "", errors.New("this user's systemd units end with the login; `loginctl enable-linger` (once) lets them stay")
 	}

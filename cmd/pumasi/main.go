@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime"
 
 	"github.com/midagedev/pumasi/internal/remote"
 )
@@ -54,6 +55,8 @@ changes and new files included.
   pumasi service install|remove    keep up running
   pumasi skill [install [DIR] | update]    the instructions for a coding agent
 
+  pumasi version
+
 On a machine that joined:
   pumasi doctor  check the way to the hub and what commands need
   pumasi leave   take it out and remove everything pumasi put there
@@ -64,6 +67,9 @@ env, and rules that add flags to matching commands. A host says in host.yaml wha
 has (gpu) and which locks to respect. Both: docs/hosts.md
 pumasi's own failures end with 125, a --wait that was over before the command began with 75.
 `
+
+// version is set by the Makefile.
+var version = "source"
 
 func main() {
 	remote.Inner(os.Args[1:]) // a host starting a command
@@ -79,6 +85,8 @@ func main() {
 	switch cmd := os.Args[1]; cmd {
 	case "help", "-h", "--help":
 		fmt.Print(usage)
+	case "version", "-v", "--version":
+		fmt.Printf("pumasi %s %s/%s\n", version, runtime.GOOS, runtime.GOARCH)
 	default:
 		f := cmds[cmd]
 		if f == nil {
@@ -92,7 +100,7 @@ func main() {
 		case errors.As(err, &code):
 			os.Exit(int(code))
 		default:
-			fmt.Fprintln(os.Stderr, "pumasi:", err)
+			fmt.Fprintln(os.Stderr, "pumasi:", remote.Plain(err.Error()))
 			if errors.Is(err, errNoRoom) {
 				os.Exit(remote.ExitWaited)
 			}

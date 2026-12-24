@@ -32,7 +32,15 @@
 - `host.yaml`: the locks, files and commands that say a machine is taken, a hold for others to see, limits on cores, memory, disk and priority.
 - `pause: true` stops running commands while others have the machine. `$PUMASI_TIMEOUT` is a `timeout` that does not count the pause.
 
+### What a host may do
+- Files brought back are those `--get` named, and nothing in `.git`. `--get '*'` leaves `.git` alone.
+- Another name for a joined host takes a new invite.
+- `config.yaml` knows a directory through links and in another case (macOS), and a remote as `git` writes it, `insteadOf` included. A pattern that could never match is a mistake.
+- Ctrl-C while the checkout is made stops the command, too.
+- A command killed by `pumasi stop` ends with 137, and `--failover` does not start it again.
+
 ### Machines
+- `install.sh` installs or updates from a release, without Go. `pumasi version` says which one it is.
 - A service that presses against a memory limit of its own no longer closes the whole machine.
 - `pumasi invite` prints one line that joins a Linux machine or a Mac. It dials the hub and opens no port.
 - The hub and the hosts run as services (launchd, systemd), and hosts fetch a new build from the hub.

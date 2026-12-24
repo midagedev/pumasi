@@ -21,7 +21,11 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	remote.Inner(os.Args[1:]) // the hosts start themselves
+	remote.Inner(os.Args[1:])                            // the hosts start themselves
+	if len(os.Args) == 2 && os.Args[1] == "serve-here" { // what a run of TestAPortOfARun is
+		_ = http.ListenAndServe("127.0.0.1:"+os.Getenv("PUMASI_PORT"), http.FileServer(http.Dir(".")))
+		os.Exit(1)
+	}
 	os.Exit(m.Run())
 }
 
@@ -296,12 +300,13 @@ func TestTimesByHost(t *testing.T) {
 
 // A server in a run is reached through the hub and the host's connection.
 func TestAPortOfARun(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("no python3")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
 	r, dir := newRig(t), repo(t)
 	r.host("one", 1)
-	_, st := r.start(dir, "sh", "-c", "exec python3 -u -m http.server --bind 127.0.0.1 $PUMASI_PORT")
+	_, st := r.start(dir, exe, "serve-here")
 	c := &remote.Client{HTTP: http.DefaultClient, Base: r.srv.URL}
 	for range 2 {
 		conn, err := c.Port(context.Background(), st.ID, 0)
@@ -324,5 +329,29 @@ func TestAPortOfARun(t *testing.T) {
 	r.follow(st.ID)
 	if _, err := c.Port(context.Background(), st.ID, 0); err == nil || !strings.Contains(err.Error(), "has ended") {
 		t.Error(err)
+	}
+}
+
+// A host may say what it likes; it must not spoil what is known of the others.
+func TestAbsurdFiguresAreNotLearned(t *testing.T) {
+	h, err := New(t.TempDir(), t.TempDir(), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now, zero := time.Now(), 0
+	ok := remote.Run{ID: "r-1", Repo: "aa", Key: "x", EndedAt: &now, Exit: &zero, CPUSec: 4, BusySec: 2, MainSec: 2}
+	for i, spoil := range []func(*remote.Run){
+		func(r *remote.Run) { r.CPUSec, r.BusySec = 1e308, 1e-9 },
+		func(r *remote.Run) { r.CPUSec = -1 },
+		func(r *remote.Run) { r.MemPeak = -1 },
+		func(r *remote.Run) { r.MainSec = 1e300 },
+	} {
+		bad := ok
+		if spoil(&bad); h.learn(bad) {
+			t.Errorf("%d was learned", i)
+		}
+	}
+	if !h.learn(ok) {
+		t.Error("a usual run was not")
 	}
 }

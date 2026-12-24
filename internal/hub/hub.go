@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -244,8 +245,12 @@ func (h *Hub) read(ctx context.Context, x *host) {
 	}
 	defer resp.Body.Close()
 	var s remote.State
-	if err := json.NewDecoder(resp.Body).Decode(&s); err != nil || resp.StatusCode != http.StatusOK {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&s); err != nil || resp.StatusCode != http.StatusOK {
 		h.log.Warn("the host's state is unreadable", "host", h.member(x).Name, "status", resp.Status, "err", err)
+		return
+	}
+	if (s.OS != "linux" && s.OS != "macos") || remote.ArchName(s.Arch) != s.Arch { // directories are named after them
+		h.log.Warn("the host is of no known system", "host", h.member(x).Name, "os", s.OS, "arch", s.Arch)
 		return
 	}
 	h.mu.Lock()
@@ -273,6 +278,10 @@ func (h *Hub) learn(r remote.Run) bool {
 	if r.EndedAt == nil || r.Exit == nil || *r.Exit > 125 || r.Key == "" || secs <= 0 || r.CPUSec == 0 {
 		return false
 	}
+	one := size.Sample{CPUs: r.CPUSec / secs, Mem: r.MemPeak, Sec: r.MainSec}
+	if !(one.CPUs >= 0 && one.CPUs <= 1e4 && one.Mem >= 0 && one.Mem <= 1<<50 && one.Sec >= 0 && one.Sec <= 1e8) { // no machine is like that
+		return false
+	}
 	k := sizeKey(r.Repo, r.Key)
 	runs := h.sizes[k]
 	if slices.ContainsFunc(runs, func(l learned) bool { return l.Run == r.ID }) {
@@ -282,7 +291,7 @@ func (h *Hub) learn(r remote.Run) bool {
 	if len(runs) == size.Window && !newer(h.seen(k), r) {
 		return false
 	}
-	runs = append(runs, learned{Run: r.ID, Sample: size.Sample{CPUs: r.CPUSec / secs, Mem: r.MemPeak, Sec: r.MainSec}})
+	runs = append(runs, learned{Run: r.ID, Sample: one})
 	h.sizes[k] = runs[max(0, len(runs)-size.Window):]
 	return true
 }
@@ -345,8 +354,10 @@ func newer(than time.Time, r remote.Run) bool { return r.EndedAt.After(than) }
 
 func (h *Hub) saveSizes() {
 	for p, v := range map[string]any{h.sizesPath(): h.sizes, h.timesPath(): h.times} {
-		b, _ := json.Marshal(v)
-		err := os.WriteFile(p+".tmp", b, 0o600)
+		b, err := json.Marshal(v)
+		if err == nil {
+			err = os.WriteFile(p+".tmp", b, 0o600)
+		}
 		if err == nil {
 			err = os.Rename(p+".tmp", p)
 		}

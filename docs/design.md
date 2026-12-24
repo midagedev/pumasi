@@ -62,7 +62,7 @@ Among the others: the one with the fewest commands of the same `--shards`, then 
 
 **Programs.** `cargo` in `pumasi run -- cargo test` is looked for on the `PATH` commands get on each host, before the place is chosen. In a script nobody looks; `--tool` or `tools` in `.pumasi.yaml` name what it needs. With `--first`, which may install it, nobody looks either.
 
-**What stays.** `config.yaml` at the hub is read by `pumasi run` before the tree is touched. A repository is known by the working tree's directory, by that of the repository it is a worktree of, and by its remotes, so that a worktree elsewhere does not slip through. A file with a mistake lets nothing go.
+**What stays.** `config.yaml` at the hub is read by `pumasi run` before the tree is touched. A repository is known by the working tree's directory, by that of the repository it is a worktree of, and by its remotes, so that a worktree elsewhere does not slip through. A file with a mistake lets nothing go. An alias of `~/.ssh/config` is a host of its own to it (`work:acme/x` is `work/acme/x`), so it needs an entry, or `*/acme`.
 
 What a command needs is learned from the last ten runs of its kind in the repository (`cargo test`, or the whole script for `sh -c`), else guessed from the repository's other commands, else 2 cores and 4 GB. Cores are capped at half a machine: a build is only slower with fewer. `--cpus` and `--mem` say otherwise.
 

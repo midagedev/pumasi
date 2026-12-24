@@ -32,7 +32,15 @@ func printJSON(v any) error {
 	return e.Encode(v)
 }
 
-func table() *tabwriter.Writer { return tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0) }
+// plainOut is the terminal for lines with what hosts say in them.
+type plainOut struct{}
+
+func (plainOut) Write(b []byte) (int, error) {
+	_, err := io.WriteString(os.Stdout, remote.Plain(string(b)))
+	return len(b), err
+}
+
+func table() *tabwriter.Writer { return tabwriter.NewWriter(plainOut{}, 0, 0, 2, ' ', 0) }
 
 func runRuns(args []string) error {
 	fs := flag.NewFlagSet("pumasi runs", flag.ContinueOnError)
@@ -54,7 +62,7 @@ func runRuns(args []string) error {
 		return err
 	}
 	for i, w := range ws {
-		fmt.Printf("waiting %d for %s: %s\n  %s\n", i+1, remote.Took(time.Since(w.Since)), w.Need.Key, w.Why)
+		fmt.Fprintf(plainOut{}, "waiting %d for %s: %s\n  %s\n", i+1, remote.Took(time.Since(w.Since)), w.Need.Key, w.Why)
 	}
 	if len(rs) == 0 {
 		fmt.Println("nothing has run yet")
@@ -99,7 +107,7 @@ func runRuns(args []string) error {
 		return err
 	}
 	for _, n := range notes {
-		fmt.Println(n)
+		fmt.Fprintln(plainOut{}, n)
 	}
 	return nil
 }
@@ -266,7 +274,7 @@ func runHosts(args []string) error {
 		return err
 	}
 	for _, n := range notes {
-		fmt.Println("note:", n)
+		fmt.Fprintln(plainOut{}, "note:", n)
 	}
 	return nil
 }

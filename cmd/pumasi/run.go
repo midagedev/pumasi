@@ -33,7 +33,7 @@ import (
 
 // hubClient talks to the hub on its socket.
 func hubClient() *http.Client {
-	return &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	return &http.Client{Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		var d net.Dialer
 		c, err := d.DialContext(ctx, "unix", hubSocket())
 		if err != nil {
@@ -299,6 +299,8 @@ func runRun(args []string) error {
 		return errors.New("--failover: at least 10s; a host may lose its connection for a moment")
 	case o.failover > 0 && (o.detach || o.need.Host != "" || o.each != ""):
 		return errors.New("--failover does not go with -d (nobody would watch), --host or --each (there is no other host)")
+	case len(o.forward) > 0 && o.orLocal:
+		return errors.New("--forward does not go with --or-local: a command here has no $PUMASI_PORT")
 	case len(o.forward) > 0 && (o.detach || o.each != "" || o.shards > 0):
 		return errors.New("--forward does not go with -d, --each or --shards; `pumasi forward ID PORT` is for a command that runs")
 	}
@@ -326,6 +328,19 @@ func runRun(args []string) error {
 		case <-sig:
 			cancel()
 		case <-started:
+			return
+		}
+		// A host that is making the checkout is waited for, to stop the command.
+		for began := time.Now(); ; {
+			select {
+			case <-started:
+				return
+			case <-sig:
+				if time.Since(began) >= twice {
+					fmt.Fprintln(os.Stderr, "pumasi: the host was starting the command and may go on (pumasi runs)")
+					os.Exit(130)
+				}
+			}
 		}
 	}()
 	t, err := prepare(ctx, &o)
@@ -345,6 +360,9 @@ func runRun(args []string) error {
 	<-watching
 	switch {
 	case ctx.Err() != nil:
+		if r.id != "" {
+			_ = anyRun().Stop(context.Background(), r.id)
+		}
 		return exitCode(130)
 	case errors.Is(err, errRunHere):
 		signal.Stop(sig)
@@ -422,6 +440,9 @@ func prepare(ctx context.Context, o *runOpts) (taken, error) {
 		if !filepath.IsLocal(p) {
 			return taken{}, fmt.Errorf("--get %s: not inside the working tree", p)
 		}
+		if remote.InGit(p) {
+			return taken{}, fmt.Errorf("--get %s: nothing is brought back into .git", p)
+		}
 	}
 	t0 := time.Now()
 	state := filepath.Join(baseDir(), "client")
@@ -472,7 +493,8 @@ again:
 		return begun{}, fmt.Errorf("send the tree to %s: %w", p.Host, err)
 	}
 	t3 := time.Now()
-	st, err := c.Start(ctx, remote.StartRequest{Repo: s.Repo, Worktree: s.Worktree, Name: filepath.Base(s.Top), Commit: s.Commit, Dir: s.Dir,
+	// Broken off, it would start there all the same.
+	st, err := c.Start(context.WithoutCancel(ctx), remote.StartRequest{Repo: s.Repo, Worktree: s.Worktree, Name: filepath.Base(s.Top), Commit: s.Commit, Dir: s.Dir,
 		Argv: o.argv, As: o.as, Env: o.env, Get: s.get, Key: o.need.Key, CPUs: p.Size.CPUs, Mem: p.Size.Mem,
 		UsualSec: p.Size.Sec, Needs: o.need.Needs, MemLimit: limit(o.need), GiveUp: s.giveUp})
 	var no *remote.Refused
@@ -485,6 +507,10 @@ again:
 	if err != nil {
 		return begun{}, fmt.Errorf("start on %s: %w", p.Host, err)
 	}
+	if ctx.Err() != nil {
+		_ = c.Stop(context.WithoutCancel(ctx), st.ID)
+		return begun{}, ctx.Err()
+	}
 	what := map[string]string{"new": "first checkout there", "same tree": "has this tree already", "beside": "beside this tree's other command", "same worktree": "goes on from this worktree's last run", "another worktree": "goes on from another worktree's run"}[st.From]
 	fmt.Fprintf(o.say, "pumasi: %s on %s, %s\n", st.ID, p.Host, what)
 	if o.verbose {
@@ -495,6 +521,9 @@ again:
 	b := begun{id: st.ID, host: p.Host}
 	if len(s.get) > 0 {
 		b.top = s.Top
+		if err := keepWanted(st.ID, s.get); err != nil {
+			fmt.Fprintf(o.say, "pumasi: pumasi get will not know this run: %v\n", err)
+		}
 	}
 	return b, nil
 }
@@ -567,9 +596,13 @@ func findPlace(ctx context.Context, o runOpts) (hub.Placed, func(), error) {
 			case p.Host != "":
 				return p, release, nil
 			case p.Error != "":
+				p.Error = remote.Plain(p.Error)
+				if strings.Contains(p.Error, ": has no ") {
+					p.Error += "\npumasi: programs are looked for on the PATH of the shell a host joined from; after installing one elsewhere, run the invite line there again"
+				}
 				return fail(errors.New(p.Error))
 			}
-			why = p.Wait
+			why = remote.Plain(p.Wait)
 			if o.orLocal && !o.waitSet {
 				return fail(errors.New("no room: " + why))
 			}
@@ -693,8 +726,40 @@ func sayHowQuiet(id string) {
 	}
 }
 
+// wantedFile is where a run's --get is kept: what a host may send back is not
+// for the host to say.
+func wantedFile(id string) string {
+	return filepath.Join(baseDir(), "client", "get", filepath.Base(id))
+}
+
+func keepWanted(id string, get []string) error {
+	p := wantedFile(id)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	old, _ := os.ReadDir(filepath.Dir(p))
+	for _, e := range old { // a host keeps a run for a week
+		if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > 8*24*time.Hour {
+			_ = os.Remove(filepath.Join(filepath.Dir(p), e.Name()))
+		}
+	}
+	b, err := json.Marshal(get)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(p, b, 0o600)
+}
+
 func bring(ctx context.Context, c *remote.Client, id, top string, say io.Writer) error {
-	names, err := c.Files(ctx, id, top)
+	var want []string
+	b, err := os.ReadFile(wantedFile(id))
+	if err == nil {
+		err = json.Unmarshal(b, &want)
+	}
+	if err != nil {
+		return fmt.Errorf("this machine does not know of a --get of %s", id)
+	}
+	names, err := c.Files(ctx, id, top, want)
 	if err != nil {
 		return err
 	}
@@ -702,7 +767,7 @@ func bring(ctx context.Context, c *remote.Client, id, top string, say io.Writer)
 	case n == 0:
 		fmt.Fprintln(say, "pumasi: nothing to bring back: no file matched --get")
 	case n <= 5:
-		fmt.Fprintf(say, "pumasi: brought back %s\n", strings.Join(names, ", "))
+		fmt.Fprintf(say, "pumasi: brought back %s\n", remote.Plain(strings.Join(names, ", ")))
 	default:
 		fmt.Fprintf(say, "pumasi: brought back %d files\n", n)
 	}

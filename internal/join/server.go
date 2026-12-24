@@ -98,10 +98,46 @@ func (s *Server) Listen(addr string) (net.Addr, error) {
 	mux.HandleFunc("POST /v1/session", s.session)
 	s.mu.Lock()
 	s.id = id
-	s.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(discard{}, slog.LevelError)}
+	s.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
+		IdleTimeout: 30 * time.Second, ConnState: (&strangers{}).state, ErrorLog: slog.NewLogLogger(discard{}, slog.LevelError)}
 	s.mu.Unlock()
 	go func() { _ = s.srv.Serve(ln) }()
 	return ln.Addr(), nil
+}
+
+// strangers counts connections that are not a host's session yet, by address.
+// Anyone who reaches the port can open one; no address may use up the hub.
+type strangers struct {
+	mu   sync.Mutex
+	from map[string]int
+	all  map[net.Conn]string
+}
+
+const strangersMost = 32 // of an address
+
+func (s *strangers) state(c net.Conn, st http.ConnState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch st {
+	case http.StateNew:
+		if s.from == nil {
+			s.from, s.all = map[string]int{}, map[net.Conn]string{}
+		}
+		ip, _, _ := net.SplitHostPort(c.RemoteAddr().String())
+		if s.from[ip]++; s.from[ip] > strangersMost {
+			go c.Close()
+		}
+		s.all[c] = ip
+	case http.StateHijacked, http.StateClosed:
+		ip, ok := s.all[c]
+		if !ok {
+			return
+		}
+		delete(s.all, c)
+		if s.from[ip]--; s.from[ip] <= 0 {
+			delete(s.from, ip)
+		}
+	}
 }
 
 // discard drops the http server's own lines (TLS handshake noise from port scans).
@@ -290,6 +326,11 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 			why = "this host is not known to the hub"
 		}
 		http.Error(w, why, http.StatusUnauthorized)
+		return
+	}
+	// A name may be what config.yaml lets a repository go to.
+	if !byToken && reg.Name != known.Name {
+		http.Error(w, fmt.Sprintf("this host joined as %s; another name takes a new invite (`pumasi invite` on the hub)", known.Name), http.StatusUnauthorized)
 		return
 	}
 	// A token made for this name says the machine that had it is this one now.

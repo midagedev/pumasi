@@ -123,6 +123,7 @@ func (w *watched) watch(ctx context.Context, o runOpts, t taken, stdout, stderr 
 		o.need.Not = append(slices.Clone(o.need.Not), r.host)
 		t.giveUp = nil // --wait was for the first start
 		o.waitSet = false
+		o.orLocal = false // it was begun elsewhere
 		next, err := begin(ctx, o, t)
 		if err != nil {
 			return 0, fmt.Errorf("start it again: %w", err)

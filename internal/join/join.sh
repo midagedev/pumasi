@@ -1,7 +1,7 @@
 #!/bin/sh
 # Served by a pumasi hub. Fetches the hub's build for this
 # machine and joins this host to it. Everything it puts here:
-#   ~/.local/bin/pumasi, ~/.cache/pumasi/, and a service that runs the agent.
+#   ~/.local/bin/pumasi, ~/.local/share/pumasi/, and a service that runs the agent.
 set -eu
 
 main() {

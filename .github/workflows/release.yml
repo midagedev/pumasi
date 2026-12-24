@@ -1,0 +1,31 @@
+name: release
+# A tag v* builds every system's program and publishes them in one archive.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  id-token: write      # the attestation says which commit the archive was built from
+  attestations: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make test
+      - run: make package VERSION="$GITHUB_REF_NAME"
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/pumasi.tar.gz
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/pumasi.tar.gz dist/pumasi.tar.gz.sha256
+        env:
+          GH_TOKEN: ${{ github.token }}

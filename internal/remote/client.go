@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -125,7 +126,25 @@ func (c *Client) Start(ctx context.Context, r StartRequest) (Started, error) {
 		return out, err
 	}
 	defer resp.Body.Close()
-	return out, json.NewDecoder(resp.Body).Decode(&out)
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return out, err
+	}
+	if !runRE.MatchString(out.ID) { // it becomes the name of a file here
+		return Started{}, errors.New("the host's answer makes no sense")
+	}
+	return out, nil
+}
+
+var runRE = regexp.MustCompile(`^r-[0-9a-f]{12}$`)
+
+// Plain is a host's text for a terminal: without what would steer it.
+func Plain(s string) string {
+	return strings.Map(func(r rune) rune {
+		if (r < ' ' && r != '\n' && r != '\t') || (r >= 0x7f && r < 0xa0) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // Stop ends the run's processes: asked first, killed after a few seconds.
@@ -172,19 +191,77 @@ func (c *Client) Output(ctx context.Context, id string, stdout, stderr io.Writer
 	return code, ended, err
 }
 
-// Files unpacks what the run left of its Get paths into dir.
-func (c *Client) Files(ctx context.Context, id, dir string) ([]string, error) {
+// Files unpacks what the run left of its Get paths into dir. want is what was
+// asked for, as this side knows it: a host may send nothing else.
+func (c *Client) Files(ctx context.Context, id, dir string, want []string) ([]string, error) {
 	resp, err := c.do(ctx, http.MethodGet, "/v1/run/"+url.PathEscape(id)+"/files", nil)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	return unpack(resp.Body, dir)
+	return unpack(resp.Body, dir, want)
+}
+
+// InGit: the path leads into a repository's own directory, where a file can be
+// a command that git runs. macOS takes .GIT for it, and ignores some characters.
+func InGit(p string) bool {
+	for part := range strings.SplitSeq(filepath.ToSlash(p), "/") {
+		part = strings.Map(func(r rune) rune {
+			if r > 126 {
+				return -1
+			}
+			return r
+		}, part)
+		if strings.EqualFold(part, ".git") {
+			return true
+		}
+	}
+	return false
+}
+
+// wanted: name, or a directory it is in, is one of the patterns.
+func wanted(name string, patterns []string) bool {
+	for p := name; ; p = path.Dir(p) {
+		for _, w := range patterns {
+			w = path.Clean(w)
+			if ok, _ := path.Match(w, p); ok || w == p {
+				return true
+			}
+		}
+		if p == "." || p == "/" {
+			return false
+		}
+	}
+}
+
+// mayWrite refuses what a host has no business to send. A link that is in the
+// tree already, or came just before, may lead into .git as well.
+func mayWrite(dir, name string, want []string) error {
+	if !filepath.IsLocal(name) || InGit(name) || !wanted(name, want) {
+		return errors.New("the host sent a file that was not asked for")
+	}
+	top, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	for p := path.Dir(name); ; p = path.Dir(p) {
+		real, err := filepath.EvalSymlinks(filepath.Join(top, p))
+		if errors.Is(err, os.ErrNotExist) && p != "." {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if rel, err := filepath.Rel(top, real); err != nil || InGit(rel) {
+			return errors.New("the host sent a file for a place that was not asked for")
+		}
+		return nil
+	}
 }
 
 // unpack writes a tar's files under dir and nowhere else: a name or a link
-// that leads out of it is an error (os.Root).
-func unpack(r io.Reader, dir string) ([]string, error) {
+// that leads out of it is an error (os.Root), and so is one not wanted.
+func unpack(r io.Reader, dir string, want []string) ([]string, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
@@ -200,6 +277,9 @@ func unpack(r io.Reader, dir string) ([]string, error) {
 			return names, err
 		}
 		name := path.Clean(h.Name)
+		if err := mayWrite(dir, name, want); err != nil {
+			return names, fmt.Errorf("%q: %w", h.Name, err)
+		}
 		switch h.Typeflag {
 		case tar.TypeDir:
 			err = root.MkdirAll(name, 0o755)
@@ -210,8 +290,9 @@ func unpack(r io.Reader, dir string) ([]string, error) {
 			// Beside the file and then in its place: a link that is there is
 			// replaced, not written through.
 			tmp := name + ".pumasi-tmp"
+			_ = root.Remove(tmp)
 			var f *os.File
-			if f, err = root.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, h.FileInfo().Mode().Perm()); err != nil {
+			if f, err = root.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, h.FileInfo().Mode().Perm()); err != nil {
 				break
 			}
 			_, err = io.Copy(f, tr)
@@ -220,6 +301,9 @@ func unpack(r io.Reader, dir string) ([]string, error) {
 			}
 			if err == nil {
 				err = root.Rename(tmp, name)
+			}
+			if err != nil {
+				_ = root.Remove(tmp)
 			}
 			names = append(names, name)
 		case tar.TypeSymlink:
