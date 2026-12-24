@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -106,10 +107,11 @@ func TestHostJoinsAndTheControllerCallsItOverTheSession(t *testing.T) {
 	// The host goes away: the hub names why, and calls fail with that reason.
 	stop()
 	eventually(t, "drop noticed", func() bool { return !p.Link().Connected })
-	if why := p.Link().Why; why != "agent exited" {
+	why := p.Link().Why
+	if why != WhyExited && why != WhyReset { // Linux resets a connection closed with something unread
 		t.Fatalf("why %q", why)
 	}
-	if _, err := get(t, p); err == nil || !strings.Contains(err.Error(), "not connected (agent exited)") {
+	if _, err := get(t, p); err == nil || !strings.Contains(err.Error(), "not connected ("+why+")") {
 		t.Fatalf("after the drop: %v", err)
 	}
 	// It dials again and is reachable again.
@@ -533,5 +535,46 @@ func TestWatchdogNotesWhatJustHappened(t *testing.T) {
 	var none *Watchdog
 	if got := none.Note(); got != "" {
 		t.Fatalf("no watchdog: %q", got)
+	}
+}
+
+// config.yaml lets repositories go to a name: a host cannot give itself one.
+func TestAnotherNameTakesAnInvite(t *testing.T) {
+	s, hc, token := hub(t)
+	ctx := context.Background()
+	if err := hc.Register(ctx, token, false); err != nil {
+		t.Fatal(err)
+	}
+	other := hc
+	other.Name = "box"
+	if err := other.Register(ctx, "", false); err == nil || !strings.Contains(err.Error(), "another name takes a new invite") {
+		t.Errorf("%v", err)
+	}
+	if err := hc.Register(ctx, "", false); err != nil {
+		t.Errorf("under its own name: %v", err)
+	}
+	if err := other.Register(ctx, token, false); err != nil || s.Members()[0].Name != "box" {
+		t.Errorf("with an invite: %v %+v", err, s.Members())
+	}
+}
+
+// Who has no invite can open connections, but not without end.
+func TestStrangersAreFew(t *testing.T) {
+	_, hc, _ := hub(t)
+	open := 0
+	for range strangersMost + 20 {
+		c, err := net.Dial("tcp", hc.Hub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		_ = c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		var ne net.Error
+		if _, err = c.Read(make([]byte, 1)); errors.As(err, &ne) && ne.Timeout() {
+			open++
+		}
+	}
+	if open != strangersMost {
+		t.Errorf("%d are open", open)
 	}
 }

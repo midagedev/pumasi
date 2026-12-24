@@ -154,6 +154,9 @@ func (x *one) into(top string) (string, error) {
 	if x.o.each != "" {
 		d = filepath.Join(top, outDir, strings.ReplaceAll(x.name, "/", "-"))
 	}
+	if filepath.Dir(d) != filepath.Join(top, outDir) { // it is emptied below
+		return "", fmt.Errorf("%q is no name for a directory", x.name)
+	}
 	// Not part of the tree, whatever the repository's .gitignore says. The
 	// file also tells that the directory is pumasi's, and may be emptied.
 	mark := filepath.Join(top, outDir, ".gitignore")

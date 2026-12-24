@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -54,6 +56,9 @@ func readConfig(p string) (c config, err error) {
 			if _, err := path.Match(m, ""); err != nil || m == "" {
 				return c, fmt.Errorf("%s: %q is not a pattern", p, m)
 			}
+			if strings.HasPrefix(m, ".") || strings.Contains(m, "$") || (m[0] == '~' && m != "~" && m[1] != '/') {
+				return c, fmt.Errorf("%s: %q: a directory begins with / or ~/, and a remote is like github.com/acme", p, m)
+			}
 		}
 	}
 	return c, nil
@@ -82,6 +87,17 @@ func repoNames(ctx context.Context, top string) ([]string, error) {
 			names = append(names, remoteName(u))
 		}
 	}
+	// And as git reads them, with the user's url.*.insteadOf.
+	out, err = exec.CommandContext(ctx, "git", "-C", top, "remote", "-v").Output()
+	if err != nil {
+		return nil, fmt.Errorf("which remotes has %s? %w", top, err)
+	}
+	for l := range strings.Lines(string(out)) {
+		_, u, _ := strings.Cut(l, "\t")
+		if i := max(strings.LastIndex(u, " (fetch)"), strings.LastIndex(u, " (push)")); i > 0 {
+			names = append(names, remoteName(u[:i]))
+		}
+	}
 	return names, nil
 }
 
@@ -100,12 +116,19 @@ func remoteName(u string) string {
 
 // under: name or something above it is what pattern says.
 func under(pattern, name string) bool {
-	switch {
-	case pattern == "~" || strings.HasPrefix(pattern, "~/"):
+	if pattern == "~" || strings.HasPrefix(pattern, "~/") {
 		home, _ := os.UserHomeDir()
 		pattern = home + pattern[1:]
-	case !strings.HasPrefix(pattern, "/"):
-		pattern = strings.ToLower(pattern)
+	}
+	if strings.HasPrefix(pattern, "/") {
+		if sameDir(pattern, name) {
+			return true
+		}
+		if runtime.GOOS == "darwin" {
+			pattern, name = strings.ToLower(pattern), strings.ToLower(name)
+		}
+	} else {
+		pattern = remoteName(pattern) // it may be written as git has it
 	}
 	pattern = path.Clean(pattern)
 	for {
@@ -118,6 +141,27 @@ func under(pattern, name string) bool {
 		}
 		name = up
 	}
+}
+
+// sameDir: name is in a directory of pattern, whichever way each is written:
+// through links, or in another case where the file system does not care.
+func sameDir(pattern, name string) bool {
+	dirs, _ := filepath.Glob(pattern)
+	var is []os.FileInfo
+	for _, d := range dirs {
+		if fi, err := os.Stat(d); err == nil {
+			is = append(is, fi)
+		}
+	}
+	for n := name; len(is) > 0 && strings.HasPrefix(n, "/"); n = path.Dir(n) {
+		if fi, err := os.Stat(n); err == nil && slices.ContainsFunc(is, func(d os.FileInfo) bool { return os.SameFile(d, fi) }) {
+			return true
+		}
+		if n == "/" {
+			break
+		}
+	}
+	return false
 }
 
 // allowed is where the working tree may go (nil = anywhere), and the pattern that says so.

@@ -79,6 +79,14 @@ func TestWhereFilesOfManyGo(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(d, "old")); err == nil {
 		t.Error("a file of the last time is still there")
 	}
+	for _, name := range []string{"..", ".", "", "../.."} { // a host's word for its system
+		if d, err := (&one{name: name, o: runOpts{each: "os"}}).into(top); err == nil && filepath.Dir(d) != filepath.Join(top, "pumasi-out") {
+			t.Errorf("%q: %s", name, d)
+		}
+	}
+	if _, err := os.Stat(d); err != nil {
+		t.Error("what was there is gone")
+	}
 	other := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(other, "pumasi-out"), 0o755)
 	if _, err := x.into(other); err == nil {

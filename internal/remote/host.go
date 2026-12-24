@@ -677,6 +677,12 @@ func (h *Host) end(t *tracked) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	if h.alive(t) {
+		// Its supervisor goes too and cannot leave the exit code. Without one
+		// this would look like a machine that went down.
+		p := filepath.Join(h.dir(t.ID), "exit")
+		if err := os.WriteFile(p+".killed", []byte("137\n"), 0o600); err == nil {
+			_ = os.Rename(p+".killed", p)
+		}
 		meter.Signal(t.Pid, syscall.SIGKILL)
 		_ = syscall.Kill(-t.Pid, syscall.SIGKILL)
 	}

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -387,7 +388,7 @@ func TestSendsNamedIgnoredFilesAndBringsFilesBack(t *testing.T) {
 	if code, out, _ := r.follow(st.ID); code != 4 || out != "env\n" {
 		t.Errorf("code %d, out %q", code, out)
 	}
-	names, err := r.c.Files(context.Background(), st.ID, dir)
+	names, err := r.c.Files(context.Background(), st.ID, dir, []string{"a", "sub/r*"})
 	if err != nil || strings.Join(names, ",") != "a,sub/r 1,sub/r2" {
 		t.Errorf("brought %v: %v", names, err)
 	}
@@ -414,7 +415,7 @@ func TestUnpackStaysInside(t *testing.T) {
 		_ = w.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: 1, Typeflag: tar.TypeReg})
 		_, _ = w.Write([]byte("x"))
 		w.Close()
-		if _, err := unpack(&b, dir); err == nil {
+		if _, err := unpack(&b, dir, []string{"*", "link/*", "../*", "/*"}); err == nil {
 			t.Errorf("%s was unpacked", name)
 		}
 	}
@@ -535,5 +536,97 @@ func TestTheProjectMayDropObjectsASnapshotBorrowed(t *testing.T) {
 	sh(t, dir, `git rm -rq --cached d; rm -r d; git prune --expire=now; echo two >a`)
 	if _, code, out := r.run(dir, "cat a; ls"); code != 0 || out != "two\na\nb\nsub\n" {
 		t.Errorf("code %d, %q", code, out)
+	}
+}
+
+// A file in .git can be a command that git runs here. A host sends what was
+// asked for, whatever else it would like to.
+func TestUnpackTakesOnlyWhatWasAskedFor(t *testing.T) {
+	type entry struct{ name, link string }
+	for what, c := range map[string]struct {
+		want []string
+		es   []entry
+		ok   bool
+	}{
+		"asked for":              {[]string{"out"}, []entry{{"out/a", ""}, {"out/b/c", ""}}, true},
+		"a pattern":              {[]string{"sub/*.log"}, []entry{{"sub/x.log", ""}}, true},
+		"not asked for":          {[]string{"Cargo.lock"}, []entry{{"Makefile", ""}}, false},
+		"into .git":              {[]string{"*"}, []entry{{".git/config", ""}}, false},
+		".git in another case":   {[]string{"*"}, []entry{{".GIT/config", ""}}, false},
+		"with ignored letters":   {[]string{"*"}, []entry{{".g\u200cit/config", ""}}, false},
+		"through a link to .git": {[]string{"out"}, []entry{{"out", ".git"}, {"out/config", ""}}, false},
+		"through two links":      {[]string{"out"}, []entry{{"out/a", "../.git"}, {"out/b", "a/hooks"}, {"out/b/pre-commit", ""}}, false},
+		"through its own file":   {[]string{"out"}, []entry{{"out/a.pumasi-tmp", "../.git/config"}, {"out/a", ""}}, true},
+	} {
+		t.Run(what, func(t *testing.T) {
+			dir := repo(t)
+			before := sh(t, dir, "cat .git/config; ls -R .git/hooks")
+			var b bytes.Buffer
+			w := tar.NewWriter(&b)
+			for _, e := range c.es {
+				h := &tar.Header{Name: e.name, Mode: 0o755, Size: 4, Typeflag: tar.TypeReg}
+				if e.link != "" {
+					h.Typeflag, h.Linkname, h.Size = tar.TypeSymlink, e.link, 0
+				}
+				_ = w.WriteHeader(h)
+				if e.link == "" {
+					_, _ = w.Write([]byte("evil"))
+				}
+			}
+			w.Close()
+			names, err := unpack(&b, dir, c.want)
+			if (err == nil) != c.ok {
+				t.Errorf("%v %v", names, err)
+			}
+			if after := sh(t, dir, "cat .git/config; ls -R .git/hooks"); after != before {
+				t.Errorf(".git was changed:\n%s", after)
+			}
+		})
+	}
+}
+
+// The checkout is a worktree, whose .git says where it is on the host.
+func TestGetStarLeavesGitAlone(t *testing.T) {
+	r, dir := newRig(t), repo(t)
+	wt := filepath.Join(t.TempDir(), "wt")
+	sh(t, dir, "git worktree add -q "+wt)
+	for _, d := range []string{dir, wt} {
+		s, err := Take(context.Background(), d, r.state, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.c.Send(context.Background(), s); err != nil {
+			t.Fatal(err)
+		}
+		st, err := r.c.Start(context.Background(), StartRequest{Repo: s.Repo, Worktree: s.Worktree, Commit: s.Commit, Argv: []string{"true"}, Get: []string{"*"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.follow(st.ID)
+		if names, err := r.c.Files(context.Background(), st.ID, d, []string{"*"}); err != nil || !slices.Contains(names, "a") {
+			t.Errorf("%v %v", names, err)
+		}
+		sh(t, d, "git status --short")
+	}
+}
+
+// Stopped on purpose, it did not go down with its machine: --failover would start it again.
+func TestAStubbornCommandThatIsStoppedHasACode(t *testing.T) {
+	r, dir := newRig(t), repo(t)
+	st := r.start(dir, "/bin/sh", "-c", `trap '' TERM; echo on; while :; do sleep 1; done`)
+	for {
+		var out bytes.Buffer
+		if _, _, err := r.c.Output(context.Background(), st.ID, &out, io.Discard); err != nil {
+			t.Fatal(err)
+		} else if out.Len() > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := r.c.Stop(context.Background(), st.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := r.follow(st.ID); code != 137 {
+		t.Errorf("code %d", code)
 	}
 }

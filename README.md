@@ -179,6 +179,10 @@ A command runs as your user on that machine. By default it can write in that use
 
 Whoever has an unused invite can join a machine, which then receives your working trees. An invite works once, for an hour. Which repositories go to which hosts is in [config.yaml](#set-up). That too is against accidents: an agent that may edit the file can change it.
 
+**What a host can do to the machine you work at.** It sees the trees it is sent, and answers with output and with the files `--get` named. It cannot send others, nor anything into `.git`, nor take another host's name without an invite. What it does send can be wrong: a built program from a host you do not trust is not to be trusted either.
+
+The hub's port answers anyone who reaches it, and does nothing for them without an invite or a host's secret. Keep it on a private network all the same.
+
 ## Measured
 
 All on 2026-12-23, once each unless it says otherwise.

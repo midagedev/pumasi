@@ -100,7 +100,7 @@ func main() {
 		case errors.As(err, &code):
 			os.Exit(int(code))
 		default:
-			fmt.Fprintln(os.Stderr, "pumasi:", err)
+			fmt.Fprintln(os.Stderr, "pumasi:", remote.Plain(err.Error()))
 			if errors.Is(err, errNoRoom) {
 				os.Exit(remote.ExitWaited)
 			}

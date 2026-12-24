@@ -559,6 +559,12 @@ func (s *supervisor) pack() error {
 				if err != nil || done[p] {
 					return err
 				}
+				if InGit(p) { // * takes it too, and a checkout's own is of no use elsewhere
+					if d.IsDir() {
+						return fs.SkipDir
+					}
+					return nil
+				}
 				done[p] = true
 				return packOne(w, root, p)
 			})
